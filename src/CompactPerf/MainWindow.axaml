@@ -1,0 +1,68 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="using:CompactPerf.Ui"
+        x:Class="CompactPerf.MainWindow"
+        Title="CompactPerf"
+        Icon="/Assets/app.ico"
+        SystemDecorations="None"
+        Topmost="True"
+        CanResize="True"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        TransparencyLevelHint="None"
+        Background="#202020"
+        MinWidth="150" MinHeight="32"
+        FontFamily="Segoe UI Variable Text, Segoe UI, Inter, sans-serif"
+        FontSize="12"
+        Foreground="#f0efec">
+
+  <Border x:Name="Root" Background="#202020" Padding="4">
+    <Border.ContextMenu>
+      <ContextMenu Opening="OnMenuOpening">
+        <MenuItem Header="Update speed">
+          <MenuItem Header="High (0.5 s)" Click="OnSpeed" Tag="0.5" />
+          <MenuItem Header="Normal (1 s)" Click="OnSpeed" Tag="1" />
+          <MenuItem Header="Low (4 s)" Click="OnSpeed" Tag="4" />
+        </MenuItem>
+        <MenuItem Header="Window size">
+          <MenuItem Header="1 row" Click="OnPreset" Tag="1" />
+          <MenuItem Header="2 rows" Click="OnPreset" Tag="2" />
+          <MenuItem Header="3 rows" Click="OnPreset" Tag="3" />
+          <MenuItem Header="1 column" Click="OnPreset" Tag="column" />
+          <Separator />
+          <MenuItem Header="Reset size (100%)" Click="OnPreset" Tag="reset" />
+        </MenuItem>
+        <MenuItem x:Name="OpacityMenu" Header="Opacity">
+          <MenuItem Header="100%" Click="OnOpacity" Tag="1" ToggleType="CheckBox" />
+          <MenuItem Header="90%" Click="OnOpacity" Tag="0.9" ToggleType="CheckBox" />
+          <MenuItem Header="80%" Click="OnOpacity" Tag="0.8" ToggleType="CheckBox" />
+          <MenuItem Header="70%" Click="OnOpacity" Tag="0.7" ToggleType="CheckBox" />
+          <MenuItem Header="60%" Click="OnOpacity" Tag="0.6" ToggleType="CheckBox" />
+        </MenuItem>
+        <MenuItem x:Name="SnapItem" Header="Snap to corner" Click="OnSnap" ToggleType="CheckBox" />
+        <MenuItem x:Name="OnTopItem" Header="Always on top" Click="OnAlwaysOnTop" ToggleType="CheckBox" />
+        <MenuItem x:Name="ClickThroughItem" Header="Click-through  (Ctrl+Alt+Shift+P toggles)" Click="OnClickThrough" ToggleType="CheckBox" />
+        <MenuItem x:Name="FullScreenItem" Header="Hide behind full-screen apps" Click="OnHideFullScreen" ToggleType="CheckBox" />
+        <MenuItem x:Name="VirtualItem" Header="Show virtual network adapters" Click="OnVirtualAdapters" ToggleType="CheckBox" />
+        <MenuItem x:Name="WiredItem" Header="Hide wired adapters while Wi-Fi is connected" Click="OnHideWired" ToggleType="CheckBox" />
+        <MenuItem x:Name="InternetItem" Header="Check the internet connection (network card turns red when it fails)" Click="OnCheckInternet" ToggleType="CheckBox" />
+        <MenuItem x:Name="GraphsItem" Header="Show graphs row" Click="OnGraphs" ToggleType="CheckBox" />
+        <MenuItem x:Name="AutostartItem" Header="Start with Windows" Click="OnAutostart" ToggleType="CheckBox" />
+        <Separator />
+        <MenuItem Header="Unpin details" Click="OnUnpin" />
+        <MenuItem Header="Open Task Manager" Click="OnOpenTaskManager" />
+        <MenuItem Header="About CompactPerf" Click="OnAbout" />
+        <Separator />
+        <MenuItem Header="Exit" Click="OnExit" />
+      </ContextMenu>
+    </Border.ContextMenu>
+
+    <Grid RowDefinitions="*,Auto">
+      <ui:ReflowPanel x:Name="Tiles" />
+      <!-- a slim bar right of the tiles (they leave its width free) that unfolds over them while hovered; the
+           toggles are added from code and the window handles their clicks -->
+      <ui:ToggleColumn x:Name="Toggles" Margin="0,2" />
+      <ui:DetailsRow x:Name="Details" Grid.Row="1" />
+    </Grid>
+  </Border>
+</Window>

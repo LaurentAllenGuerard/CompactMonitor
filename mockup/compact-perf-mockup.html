@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compact Performance UI mockup</title>
+<style>
+  :root {
+    --page: #0d0d0d; --surface: #202020; --tile-hover: #2a2a2a;
+    --ink-1: #f0efec; --ink-2: #c3c2b7; --ink-3: #898781;
+    --hair: rgba(255,255,255,.08); --grid: #2c2c2a; --base: #383835;
+    --c-cpu: #1384ca; --c-mem: #a86ffa; --c-disk: #44ad49; --c-net: #ec5198; --c-gpu: #c98212;
+    --warn: #fab219; --crit: #ec6a5a;
+    --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --zoom: 1;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--page); color: var(--ink-2); font: 14px/1.45 var(--font); }
+  main { max-width: 1120px; margin: 0 auto; padding: 24px 20px 60px; }
+  h1 { color: var(--ink-1); font-size: 20px; font-weight: 600; margin: 0 0 6px; }
+  h2 { color: var(--ink-1); font-size: 14px; font-weight: 600; margin: 36px 0 4px; }
+  h2 .tag { font-weight: 400; color: var(--ink-3); margin-left: 8px; }
+  p { margin: 4px 0 10px; max-width: 78ch; }
+  .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 14px 0 4px; font-size: 12px; color: var(--ink-3); }
+  .controls .lab { margin-left: 10px; }
+  .controls .lab:first-child { margin-left: 0; }
+  button { font: inherit; font-size: 12px; color: var(--ink-2); background: #1a1a1a; border: 1px solid var(--hair); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  button[aria-pressed="true"] { color: var(--ink-1); background: #2e2e2e; border-color: rgba(255,255,255,.22); }
+  .stage { zoom: var(--zoom); display: inline-block; vertical-align: top; max-width: 100%; }
+  .measure { font-size: 12px; color: var(--ink-3); margin-top: 8px; }
+  .presets { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0 0; font-size: 12px; color: var(--ink-3); }
+  table.sizes { border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+  table.sizes th, table.sizes td { text-align: left; padding: 4px 14px 4px 0; border-bottom: 1px solid var(--hair); font-weight: 400; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  table.sizes th { color: var(--ink-3); }
+
+  /* ---------- the widget ---------- */
+  .widget { display: inline-flex; flex-direction: column; background: var(--surface); border: 1px solid var(--hair);
+            border-radius: 8px; padding: 4px; box-shadow: 0 10px 30px rgba(0,0,0,.5); color: var(--ink-1);
+            font-size: 12px; line-height: 1.2; white-space: nowrap; }
+  .tiles.grid { display: grid; grid-template-columns: repeat(var(--cols, 5), auto); justify-content: stretch; align-content: start; }
+  .tile { display: flex; align-items: center; gap: 7px; padding: 5px 8px; border-radius: 6px; position: relative; cursor: default; }
+  .tile:hover, .tile.pinned { background: var(--tile-hover); }
+  /* hairlines: a vertical one on every tile except the first of its row, a horizontal one on every row but the first */
+  .tiles.grid .tile::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 1px; background: var(--hair); }
+  .tiles.cols5 .tile:nth-child(5n+1)::before, .tiles.cols4 .tile:nth-child(4n+1)::before, .tiles.cols3 .tile:nth-child(3n+1)::before,
+  .tiles.cols2 .tile:nth-child(2n+1)::before, .tiles.cols1 .tile::before { display: none; }
+  .tiles.grid .tile::after { content: ""; position: absolute; left: 10px; right: 10px; top: 0; height: 1px; background: var(--hair); display: none; }
+  .tiles.cols5 .tile:nth-child(n+6)::after, .tiles.cols4 .tile:nth-child(n+5)::after, .tiles.cols3 .tile:nth-child(n+4)::after,
+  .tiles.cols2 .tile:nth-child(n+3)::after, .tiles.cols1 .tile:nth-child(n+2)::after { display: block; }
+  .tiles.cols4 .tile:nth-child(5), .tiles.cols2 .tile:nth-child(5) { grid-column: 1 / -1; }
+
+  .spark { width: 48px; height: 28px; display: block; flex: none; overflow: visible; }
+  .txt { display: flex; flex-direction: column; justify-content: center; gap: 1px; }
+  .lbl { font-size: 11px; color: var(--ink-2); display: flex; align-items: center; gap: 5px; }
+  .val { font-size: 14px; font-weight: 600; color: var(--ink-1); font-variant-numeric: tabular-nums; display: flex; align-items: baseline; gap: 6px; }
+  .val .sub { font-size: 11px; font-weight: 400; color: var(--ink-2); }
+  .val.hi .num { color: var(--warn); }
+  .val.crit .num { color: var(--crit); }
+  .val .num.mid { font-size: 13px; }
+  /* numbers reserve the width of their widest value ("100%", "999.9") so the layout never shifts with the digits */
+  .val [data-f], .legend [data-f] { display: inline-block; }
+  [data-f$="-pct"] { min-width: 4.55ch; }          /* "100%" */
+  [data-f="rx"], [data-f="tx"] { min-width: 3.5ch; } /* "99.9" or "999" (3 significant digits) */
+  [data-f="gpu-temp"] { min-width: 4.4ch; }          /* "99 °C" */
+  [data-f="mem-used"] { min-width: 10.4ch; }         /* "63.8/63.8 GB" */
+  [data-f="net-unit"] { min-width: 4.7ch; }          /* "Mbps" */
+  .meter { width: 48px; height: 28px; display: flex; align-items: center; flex: none; }
+  .meter .track { width: 100%; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--c-mem) 24%, transparent); overflow: hidden; }
+  .meter .fill { height: 100%; width: 34%; background: var(--c-mem); border-radius: 3px; transition: width .4s; }
+  .key { display: inline-block; width: 10px; height: 0; border-top: 2px solid var(--ink-3); vertical-align: middle; margin-right: 3px; position: relative; top: -1px; }
+  .key.dash { border-top-style: dashed; }
+  .sig { display: inline-flex; align-items: flex-end; gap: 1px; height: 9px; }
+  .sig i { display: block; width: 2px; background: var(--ink-2); border-radius: 1px; opacity: .3; }
+  .sig i.on { opacity: 1; }
+  .details { width: 0; min-width: 100%; display: flex; flex-wrap: wrap; gap: 3px 14px; padding: 5px 12px 4px; font-size: 11px; color: var(--ink-1); border-top: 1px solid var(--hair); margin-top: 3px; }
+  .details:empty { display: none; }
+  .details b { font-weight: 400; color: var(--ink-3); margin-right: 4px; }
+  .details .dname { color: var(--ink-2); max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+  .details .ex { color: var(--ink-3); font-style: italic; }
+
+  /* compact density */
+  .widget.compact .spark, .widget.compact .meter { width: 40px; height: 24px; }
+  .widget.compact .tile { padding: 4px 7px; gap: 6px; }
+  .widget.compact .val { font-size: 13px; gap: 5px; }
+  .widget.compact .val .num.mid { font-size: 12px; }
+  .widget.compact .lbl, .widget.compact .val .sub { font-size: 10px; }
+
+  /* the resizable frame that stands in for the window */
+  .frame { resize: both; overflow: hidden; width: 800px; height: 94px; min-width: 150px; min-height: 46px; max-width: 100%;
+           padding: 4px; border: 1px dashed rgba(255,255,255,.28); border-radius: 11px; position: relative; }
+  .frame::after { content: "◢"; position: absolute; right: 3px; bottom: 0; font-size: 10px; color: rgba(255,255,255,.35); pointer-events: none; }
+  .widget.fill { width: 100%; height: 100%; box-shadow: none; overflow: hidden; }
+
+  /* variant B */
+  .b-body { display: flex; align-items: center; gap: 12px; padding: 4px 8px 4px 6px; }
+  .big { width: 220px; height: 44px; display: block; flex: none; overflow: visible; }
+  .legend { display: grid; grid-template-columns: repeat(3, max-content); column-gap: 16px; row-gap: 3px; font-size: 12px; align-items: baseline; }
+  .legend span { display: inline-flex; align-items: baseline; gap: 4px; }
+  .legend .name { color: var(--ink-2); }
+  .legend .num { color: var(--ink-1); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .legend .sub { color: var(--ink-2); font-size: 11px; }
+  .legend .meter { width: 34px; height: 10px; display: inline-flex; align-self: center; }
+
+  /* scale reference: a 2560 x 1440 DIP desktop drawn at 35% */
+  .desk { position: relative; width: 896px; height: 504px; max-width: 100%; background: #1b1b1b; border: 1px solid rgba(255,255,255,.12); border-radius: 4px; overflow: hidden; }
+  .desk .tmbox { position: absolute; left: 32px; top: 32px; width: 203px; height: 172px; border: 1px dashed rgba(255,255,255,.3); border-radius: 3px; background: #202020; }
+  .desk .tmbox .cap { position: absolute; left: 6px; bottom: 4px; font-size: 10px; color: var(--ink-3); }
+  .desk .corner { position: absolute; top: 3px; right: 3px; zoom: 0.35; }
+  .desk .deskcap { position: absolute; left: 10px; bottom: 8px; font-size: 11px; color: var(--ink-3); }
+  .note { font-size: 12px; color: var(--ink-3); }
+  ul { max-width: 78ch; padding-left: 20px; margin: 6px 0 10px; } li { margin: 2px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Compact Performance UI mockup</h1>
+  <p>Same facts as the Task Manager Performance tab in your screenshot, re-laid as one compact widget for the top-right corner of a 4K monitor. 1 CSS px = 1 DIP (device-independent pixel), so everything below is the size the real window would be at 100% Windows scaling. Numbers are simulated and update once per second, like Task Manager at normal speed.</p>
+  <div class="controls">
+    <span class="lab">Preview Windows scaling:</span>
+    <button data-zoom="1" aria-pressed="true">100%</button>
+    <button data-zoom="1.25">125%</button>
+    <button data-zoom="1.5">150%</button>
+    <button data-zoom="1.75">175%</button>
+    <button data-zoom="2">200%</button>
+    <span class="lab">Density:</span>
+    <button data-density="auto" aria-pressed="true">Auto</button>
+    <button data-density="normal">Normal</button>
+    <button data-density="compact">Compact</button>
+    <span class="lab">Data:</span>
+    <button id="loadBtn" aria-pressed="false">Simulate heavy load</button>
+  </div>
+
+  <h2>A · Responsive grid<span class="tag">drag the dashed frame's corner, or use the presets</span></h2>
+  <p>One widget for any window size. The five tiles reflow into the most columns that fit the width (5 → 4 → 3 → 2 → 1) and the rows follow; when the height gets tight the density drops to compact. Click a tile to pin its details row under the grid (click again to hide it); the row wraps inside the window width. In the app the dashed frame is the window itself, resizable from its corner, and the last size is remembered.</p>
+  <div class="stage"><div class="frame" id="frame"><div class="widget fill" id="wA"></div></div></div>
+  <div class="measure" id="mA"></div>
+  <div class="presets"><span>Window presets:</span>
+    <button data-cols="5">1 row</button><button data-cols="3">2 rows (3 + 2)</button><button data-cols="2">3 rows (2 + 2 + 1)</button><button data-cols="1">1 column</button>
+    <span style="margin-left:10px">Presets size the frame to the grid plus the pinned details row at normal density.</span>
+  </div>
+
+  <h2>Natural sizes<span class="tag">tiles only, without the details row</span></h2>
+  <table class="sizes"><thead><tr><th>Columns</th><th>Rows</th><th>Normal density</th><th>Compact density</th><th>Share of a 4K width at 150% (normal)</th></tr></thead><tbody id="sizes"></tbody></table>
+
+  <h2>B · One shared graph<span class="tag">the single-graph idea</span></h2>
+  <p>CPU, GPU and disk share one 0–100% axis. Network has no natural 0–100% scale, so it is drawn as a wash on a logarithmic scale (1 Kbps = 0%, 1 Gbps = 100%). Memory is left out of the graph on purpose. Readable, but spikes overlap and the network height no longer means anything at a glance, and it is not narrower than the one-row grid once the numbers are kept.</p>
+  <div class="stage"><div class="widget" id="wB"></div></div>
+  <div class="measure" data-for="wB"></div>
+
+  <h2>Scale reference<span class="tag">on a 4K monitor at 150% scaling</span></h2>
+  <p class="note">The grey box is a 3840 × 2160 monitor at 150% scaling (2560 × 1440 DIP) drawn at 35%. The widget in the corner is the 3 + 2 grid at the same 35%; the dashed box is the smallest Task Manager window (about 580 × 490 DIP) for comparison.</p>
+  <div class="stage"><div class="desk"><div class="tmbox"><div class="cap">Task Manager, smallest window</div></div><div class="corner"><div class="widget" id="wRef"></div></div><div class="deskcap">2560 × 1440 DIP desktop at 35%</div></div></div>
+
+  <h2>Reading guide</h2>
+  <ul>
+    <li><b>Label → big number → small number</b>, left to right, exactly the Task Manager tile fields: CPU % and clock, memory used / total and %, disk active % and type, network receive / send, GPU % and temperature.</li>
+    <li><b>Responsive, not fixed:</b> the window's width decides the column count and the height decides the density, so the same widget works as a one-row strip, a 3 + 2 block or a narrow column.</li>
+    <li><b>Sparklines keep a fixed 0–100% scale</b> so the same bump always means the same thing; the network sparkline autoscales to a round maximum like the Task Manager throughput graph. Solid line key = receive, dashed = send.</li>
+    <li><b>Colors follow the Task Manager hue per device</b> (blue CPU, purple memory, green disk, pink Wi-Fi) but are stepped for contrast on the dark surface; GPU moved from the second purple to amber so no two tiles share a color.</li>
+    <li><b>Values turn amber at 80% and red at 95%</b> (GPU temperature at 80 °C and 95 °C), so trouble is visible from across the room. Press “Simulate heavy load” to see it.</li>
+    <li><b>Digits are tabular</b> so a value that changes every second does not jitter sideways.</li>
+  </ul>
+</main>
+
+<script>
+(() => {
+  const N = 60;
+  const S = { cpu: [], gpu: [], disk: [], mem: [], rx: [], tx: [], temp: [] };
+  let load = false, densityMode = 'auto', pinned = 'net';
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const last = (k, d) => S[k].length ? S[k][S[k].length - 1] : d;
+  const step = (prev, mean, vol, lo, hi) => clamp(prev + (mean - prev) * 0.25 + (Math.random() - 0.5) * vol, lo, hi);
+
+  function sample() {
+    const cpuMean = load ? 86 : 7, gpuMean = load ? 93 : 4, memMean = load ? 46 : 33.5, tempMean = load ? 83 : 51;
+    let cpu = step(last('cpu', cpuMean), cpuMean, load ? 16 : 7, 1, 100);
+    if (Math.random() < 0.07) cpu = clamp(cpu + 18, 0, 100);
+    const gpu = step(last('gpu', gpuMean), gpuMean, load ? 8 : 4, 0, 100);
+    const disk = Math.random() < 0.08 ? 8 + Math.random() * 45 : step(last('disk', 1.5), 1.5, 2.5, 0, 100);
+    const mem = step(last('mem', memMean), memMean, 0.25, 0, 100);
+    const temp = step(last('temp', tempMean), tempMean, 1.2, 20, 110);
+    const rxMean = load ? 320000 : 45;
+    const rx = Math.random() < 0.28 ? rxMean * (0.6 + Math.random() * 1.6) : rxMean * Math.random() * 0.35;
+    const tx = rx * (0.15 + Math.random() * 0.35);
+    const next = { cpu, gpu, disk, mem, rx, tx, temp };
+    for (const k in next) { S[k].push(next[k]); if (S[k].length > N) S[k].shift(); }
+  }
+  for (let i = 0; i < N; i++) sample();
+
+  function paths(arr, w, h, max, pad) {
+    pad = pad || 1.5;
+    const ih = h - 2 * pad, off = N - arr.length;
+    const x = i => (i / (N - 1)) * w, y = v => pad + ih - clamp(v / max, 0, 1) * ih;
+    let d = '';
+    arr.forEach((v, i) => { d += (i ? 'L' : 'M') + x(off + i).toFixed(1) + ',' + y(v).toFixed(1); });
+    const area = d + 'L' + w + ',' + (h - pad) + 'L' + x(off).toFixed(1) + ',' + (h - pad) + 'Z';
+    return { line: d, area, lx: x(N - 1), ly: y(arr[arr.length - 1]) };
+  }
+  function niceMax(v) { const steps = [100, 200, 500, 1000, 2000, 5000, 1e4, 2e4, 5e4, 1e5, 2e5, 5e5, 1e6, 2e6, 5e6]; for (const s of steps) if (v <= s) return s; return 1e7; }
+  function fmtRate(v, unitOf) { const u = unitOf < 1000 ? 1 : unitOf < 1e6 ? 1000 : 1e6, x = v / u; return x >= 100 ? x.toFixed(0) : x.toFixed(1); }
+  function unitName(v) { return v < 1000 ? 'Kbps' : v < 1e6 ? 'Mbps' : 'Gbps'; }
+  const logNorm = kbps => clamp(Math.log10(Math.max(kbps, 1)) / 6 * 100, 0, 100);
+
+  // ---------- markup ----------
+  const spark = (k, color, extra) =>
+    '<svg class="spark" viewBox="0 0 48 28" data-spark="' + k + '" aria-hidden="true">' +
+      '<line x1="0" y1="27.25" x2="48" y2="27.25" stroke="var(--base)" stroke-width="1"/>' +
+      '<path class="area" fill="' + color + '" fill-opacity=".16" d=""/>' +
+      (extra || '') +
+      '<path class="line" fill="none" stroke="' + color + '" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" d=""/>' +
+      '<circle class="dot" r="2.2" fill="' + color + '" stroke="var(--surface)" stroke-width="1.5"/>' +
+    '</svg>';
+  const txSpark = '<path class="line tx" fill="none" stroke="var(--c-net)" stroke-width="1.25" stroke-dasharray="2 2" stroke-linecap="round" d=""/>';
+  const sig = '<i class="sig"><i class="on" style="height:3px"></i><i class="on" style="height:5px"></i><i class="on" style="height:7px"></i><i class="on" style="height:9px"></i><i style="height:11px"></i></i>';
+
+  const tiles = {
+    cpu: '<div class="tile" data-kind="cpu">' + spark('cpu', 'var(--c-cpu)') + '<div class="txt"><div class="lbl">CPU</div>' +
+         '<div class="val" data-th="cpu"><span class="num" data-f="cpu-pct">8%</span><span class="sub" data-f="cpu-ghz">4.64 GHz</span></div></div></div>',
+    mem: '<div class="tile" data-kind="mem"><div class="meter"><div class="track"><div class="fill" data-f="mem-fill"></div></div></div><div class="txt"><div class="lbl">Memory</div>' +
+         '<div class="val" data-th="mem"><span class="num" data-f="mem-pct">34%</span><span class="sub" data-f="mem-used">21.4/63.8 GB</span></div></div></div>',
+    disk: '<div class="tile" data-kind="disk">' + spark('disk', 'var(--c-disk)') + '<div class="txt"><div class="lbl">Disk 0 · C: D:</div>' +
+         '<div class="val" data-th="disk"><span class="num" data-f="disk-pct">2%</span><span class="sub">SSD · RAID</span></div></div></div>',
+    net: '<div class="tile" data-kind="net">' + spark('net', 'var(--c-net)', txSpark) + '<div class="txt"><div class="lbl">Wi-Fi ' + sig + '</div>' +
+         '<div class="val"><span class="num mid"><i class="key" style="border-color:var(--c-net)"></i>↓<span data-f="rx">72.0</span></span>' +
+         '<span class="num mid"><i class="key dash" style="border-color:var(--c-net)"></i>↑<span data-f="tx">24.0</span></span><span class="sub" data-f="net-unit">Kbps</span></div></div></div>',
+    gpu: '<div class="tile" data-kind="gpu">' + spark('gpu', 'var(--c-gpu)') + '<div class="txt"><div class="lbl">GPU 0</div>' +
+         '<div class="val" data-th="gpu"><span class="num" data-f="gpu-pct">4%</span><span class="sub" data-th="temp"><span class="num" style="font-size:11px;font-weight:400" data-f="gpu-temp">51 °C</span></span></div></div></div>'
+  };
+  const order = ['cpu', 'mem', 'disk', 'net', 'gpu'];
+  const field = (k, v) => '<span><b>' + k + '</b>' + v + '</span>';
+  const ex = '<span class="ex">example values</span>';
+  const details = {
+    net: '<span class="dname">Killer(TM) Wi-Fi 7 BE1750x 320MHz Wireless Network Adapter</span>' + field('SSID', 'HomeNet-5G') + field('Type', '802.11ac') +
+         field('IPv4', '192.168.0.83') + field('IPv6', '–') + field('DNS', 'home.lan') + field('Signal', sig),
+    cpu: field('Base speed', '2.50 GHz') + field('Sockets', '1') + field('Cores', '24') + field('Logical processors', '32') + field('Virtualization', 'Enabled') +
+         field('L1', '2.1 MB') + field('L2', '32 MB') + field('L3', '36 MB') + field('Up time', '1:02:33:12') + ex,
+    mem: field('Speed', '5600 MT/s') + field('Slots used', '2 of 2') + field('Form factor', 'SODIMM') + field('Hardware reserved', '0.5 GB') +
+         field('Committed', '28.1/73.8 GB') + field('Cached', '9.2 GB') + field('Paged pool', '0.9 GB') + field('Non-paged pool', '1.4 GB') + ex,
+    disk: field('Capacity', '1.86 TB') + field('System disk', 'Yes') + field('Page file', 'Yes') + field('Read', '0.3 MB/s') + field('Write', '1.1 MB/s') +
+          field('Avg. response time', '0.4 ms') + ex,
+    gpu: '<span class="dname">NVIDIA GeForce RTX 4080 Laptop GPU</span>' + field('Driver', '32.0.15.6094') + field('DirectX', '12 (FL 12.2)') +
+         field('Dedicated memory', '0.9/12.0 GB') + field('Shared memory', '0.3/31.9 GB') + ex
+  };
+  const gridHTML = cols => '<div class="tiles grid cols' + cols + '" style="--cols:' + cols + '">' + order.map(k => tiles[k]).join('') + '</div>';
+
+  // the responsive widget, the reference in the corner, and variant B
+  const wA = document.getElementById('wA');
+  wA.innerHTML = gridHTML(5) + '<div class="details"></div>';
+  document.getElementById('wRef').innerHTML = gridHTML(3);
+
+  const grid = [11, 22, 33].map(y => '<line x1="0" y1="' + y + '" x2="220" y2="' + y + '" stroke="var(--grid)" stroke-width="1"/>').join('');
+  document.getElementById('wB').innerHTML =
+    '<div class="b-body"><svg class="big" viewBox="0 0 220 44" aria-hidden="true">' + grid +
+      '<line x1="0" y1="43.5" x2="220" y2="43.5" stroke="var(--base)" stroke-width="1"/>' +
+      '<path id="bNetA" fill="var(--c-net)" fill-opacity=".14" d=""/><path id="bNet" fill="none" stroke="var(--c-net)" stroke-width="1.25" d=""/>' +
+      '<path id="bDisk" fill="none" stroke="var(--c-disk)" stroke-width="1.5" stroke-linejoin="round" d=""/>' +
+      '<path id="bGpu" fill="none" stroke="var(--c-gpu)" stroke-width="1.5" stroke-linejoin="round" d=""/>' +
+      '<path id="bCpu" fill="none" stroke="var(--c-cpu)" stroke-width="1.5" stroke-linejoin="round" d=""/>' +
+      '<text x="219" y="8" font-size="7" fill="var(--ink-3)" text-anchor="end" font-family="inherit">100%</text>' +
+    '</svg>' +
+    '<div class="legend">' +
+      '<span><i class="key" style="border-color:var(--c-cpu)"></i><span class="name">CPU</span><span class="num" data-f="cpu-pct">8%</span><span class="sub" data-f="cpu-ghz">4.64 GHz</span></span>' +
+      '<span><i class="key" style="border-color:var(--c-gpu)"></i><span class="name">GPU 0</span><span class="num" data-f="gpu-pct">4%</span><span class="sub" data-f="gpu-temp">51 °C</span></span>' +
+      '<span><i class="key" style="border-color:var(--c-disk)"></i><span class="name">Disk 0</span><span class="num" data-f="disk-pct">2%</span><span class="sub">SSD</span></span>' +
+      '<span><span class="meter"><span class="track" style="display:block;width:100%;height:6px"><span class="fill" data-f="mem-fill" style="display:block"></span></span></span><span class="name">Memory</span><span class="num" data-f="mem-pct">34%</span><span class="sub" data-f="mem-used">21.4/63.8 GB</span></span>' +
+      '<span><i class="key" style="border-color:var(--c-net)"></i><span class="name">Wi-Fi</span><span class="num">↓<span data-f="rx">72.0</span></span><span class="num">↑<span data-f="tx">24.0</span></span><span class="sub" data-f="net-unit">Kbps</span></span>' +
+    '</div></div>';
+
+  // ---------- rendering ----------
+  const all = sel => Array.from(document.querySelectorAll(sel));
+  const setText = (f, text) => all('[data-f="' + f + '"]').forEach(el => { el.textContent = text; });
+  function setTh(name, v, hi, crit) { all('[data-th="' + name + '"]').forEach(el => { el.classList.toggle('hi', v >= hi && v < crit); el.classList.toggle('crit', v >= crit); }); }
+  function setSpark(k, arr, max, tx) {
+    all('[data-spark="' + k + '"]').forEach(svg => {
+      const p = paths(arr, 48, 28, max);
+      svg.querySelector('.area').setAttribute('d', p.area);
+      svg.querySelector('.line:not(.tx)').setAttribute('d', p.line);
+      const dot = svg.querySelector('.dot'); dot.setAttribute('cx', p.lx); dot.setAttribute('cy', p.ly);
+      if (tx) svg.querySelector('.line.tx').setAttribute('d', paths(tx, 48, 28, max).line);
+    });
+  }
+  function render() {
+    const cpu = last('cpu', 0), gpu = last('gpu', 0), disk = last('disk', 0), mem = last('mem', 0), rx = last('rx', 0), tx = last('tx', 0), temp = last('temp', 0);
+    const ghz = 3.9 + cpu / 100 * 1.1 + (Math.random() - 0.5) * 0.12;
+    setText('cpu-pct', Math.round(cpu) + '%'); setText('cpu-ghz', ghz.toFixed(2) + ' GHz');
+    setText('mem-pct', Math.round(mem) + '%'); setText('mem-used', (63.8 * mem / 100).toFixed(1) + '/63.8 GB');
+    all('[data-f="mem-fill"]').forEach(el => { el.style.width = mem.toFixed(1) + '%'; });
+    setText('disk-pct', Math.round(disk) + '%');
+    setText('gpu-pct', Math.round(gpu) + '%'); setText('gpu-temp', Math.round(temp) + ' °C');
+    const big = Math.max(rx, tx);
+    setText('rx', fmtRate(rx, big)); setText('tx', fmtRate(tx, big)); setText('net-unit', unitName(big));
+    setTh('cpu', cpu, 80, 95); setTh('gpu', gpu, 80, 95); setTh('disk', disk, 80, 95); setTh('mem', mem, 80, 95); setTh('temp', temp, 80, 95);
+    setSpark('cpu', S.cpu, 100); setSpark('gpu', S.gpu, 100); setSpark('disk', S.disk, 100);
+    const nmax = niceMax(Math.max.apply(null, S.rx.concat(S.tx)));
+    setSpark('net', S.rx, nmax, S.tx);
+    const bp = (id, arr) => document.getElementById(id).setAttribute('d', paths(arr, 220, 44, 100).line);
+    bp('bCpu', S.cpu); bp('bGpu', S.gpu); bp('bDisk', S.disk);
+    const netLog = S.rx.map(logNorm), pn = paths(netLog, 220, 44, 100);
+    document.getElementById('bNetA').setAttribute('d', pn.area); document.getElementById('bNet').setAttribute('d', pn.line);
+  }
+
+  // ---------- natural sizes (hidden probe, measured once per density and column count) ----------
+  const nat = { normal: {}, compact: {} };
+  (function measureNatural() {
+    const probe = document.createElement('div');
+    probe.className = 'widget';
+    probe.style.cssText = 'position:absolute;left:-9999px;top:0;visibility:hidden;';
+    document.body.appendChild(probe);
+    for (const dens of ['normal', 'compact']) {
+      probe.classList.toggle('compact', dens === 'compact');
+      for (let c = 5; c >= 1; c--) {
+        probe.innerHTML = gridHTML(c);
+        const r = probe.getBoundingClientRect();
+        nat[dens][c] = { w: Math.round(r.width), h: Math.round(r.height) };
+      }
+    }
+    probe.remove();
+    const rowsOf = c => Math.ceil(5 / c);
+    document.getElementById('sizes').innerHTML = [5, 4, 3, 2, 1].map(c => {
+      const n = nat.normal[c], k = nat.compact[c];
+      return '<tr><td>' + c + '</td><td>' + rowsOf(c) + '</td><td>' + n.w + ' × ' + n.h + ' DIP</td><td>' + k.w + ' × ' + k.h + ' DIP</td><td>' + (n.w * 1.5 / 3840 * 100).toFixed(1) + '%</td></tr>';
+    }).join('');
+  })();
+
+  // ---------- responsive fit: most columns that fit the width, density by height ----------
+  const frame = document.getElementById('frame'), tilesA = wA.querySelector('.tiles'), detA = wA.querySelector('.details');
+  const zoomOf = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--zoom')) || 1;
+  function tryLayout(c) {
+    tilesA.className = 'tiles grid cols' + c; tilesA.style.setProperty('--cols', c);
+    const fitsW = tilesA.scrollWidth <= tilesA.clientWidth + 0.5;
+    const fitsH = wA.scrollHeight <= wA.clientHeight + 0.5;
+    return { fitsW, fitsH };
+  }
+  function fitGrid() {
+    const modes = densityMode === 'auto' ? ['normal', 'compact'] : [densityMode];
+    let chosen = null;
+    outer: for (const dens of modes) {
+      wA.classList.toggle('compact', dens === 'compact');
+      for (let c = 5; c >= 1; c--) {
+        const f = tryLayout(c);
+        if (!f.fitsW) continue;
+        chosen = { dens, c, ok: f.fitsH };
+        if (f.fitsH) break outer;
+        break;                       // width fits but height does not: try the next density
+      }
+    }
+    if (!chosen) { const d = modes[modes.length - 1]; wA.classList.toggle('compact', d === 'compact'); tryLayout(1); chosen = { dens: d, c: 1, ok: false }; }
+    else { wA.classList.toggle('compact', chosen.dens === 'compact'); tryLayout(chosen.c); }
+    const z = zoomOf(), r = wA.getBoundingClientRect(), w = Math.round(r.width / z), h = Math.round(r.height / z);
+    const pct = s => (w * s / 3840 * 100).toFixed(1) + '%';
+    document.getElementById('mA').textContent = chosen.c + ' column' + (chosen.c > 1 ? 's' : '') + ' × ' + Math.ceil(5 / chosen.c) + ' row' + (chosen.c < 5 ? 's' : '') +
+      ' · ' + chosen.dens + ' density · window ' + w + ' × ' + h + ' DIP' + (chosen.ok ? '' : ' (too small: content clipped)') +
+      ' · share of a 3840-px-wide 4K screen: ' + pct(1) + ' at 100% scaling, ' + pct(1.5) + ' at 150%, ' + pct(2) + ' at 200%';
+  }
+  function setPinned(kind) {
+    pinned = kind;
+    detA.innerHTML = kind ? details[kind] : '';
+    all('#wA .tile').forEach(t => t.classList.toggle('pinned', t.dataset.kind === kind));
+    fitGrid();
+  }
+  wA.addEventListener('click', e => { const t = e.target.closest('.tile'); if (t) setPinned(pinned === t.dataset.kind ? null : t.dataset.kind); });
+  new ResizeObserver(() => fitGrid()).observe(frame);
+
+  // ---------- B measurement ----------
+  function measure() {
+    const z = zoomOf();
+    all('.measure[data-for]').forEach(m => {
+      const r = document.getElementById(m.dataset.for).getBoundingClientRect();
+      const w = Math.round(r.width / z), h = Math.round(r.height / z);
+      const pct = s => (w * s / 3840 * 100).toFixed(1) + '%';
+      m.textContent = w + ' × ' + h + ' DIP  ·  share of a 3840-px-wide 4K screen: ' + pct(1) + ' at 100% scaling, ' + pct(1.5) + ' at 150%, ' + pct(2) + ' at 200%';
+    });
+  }
+
+  // ---------- controls ----------
+  all('[data-zoom]').forEach(b => b.addEventListener('click', () => {
+    all('[data-zoom]').forEach(x => x.setAttribute('aria-pressed', 'false'));
+    b.setAttribute('aria-pressed', 'true');
+    document.documentElement.style.setProperty('--zoom', b.dataset.zoom);
+    measure(); fitGrid();
+  }));
+  all('[data-density]').forEach(b => b.addEventListener('click', () => {
+    all('[data-density]').forEach(x => x.setAttribute('aria-pressed', 'false'));
+    b.setAttribute('aria-pressed', 'true');
+    densityMode = b.dataset.density;
+    all('.widget:not(#wA)').forEach(w => w.classList.toggle('compact', densityMode === 'compact'));
+    fitGrid();
+  }));
+  all('[data-cols]').forEach(b => b.addEventListener('click', () => {
+    const c = +b.dataset.cols, n = nat.normal[c];
+    frame.style.width = (n.w + 10) + 'px';
+    frame.style.height = 'auto';                   // let the content decide the height at normal density
+    fitGrid();
+    frame.style.height = Math.ceil(frame.getBoundingClientRect().height / zoomOf()) + 'px';
+    fitGrid();
+  }));
+  const lb = document.getElementById('loadBtn');
+  lb.addEventListener('click', () => { load = !load; lb.setAttribute('aria-pressed', String(load)); });
+
+  // ---------- go ----------
+  setPinned('net');
+  render(); measure();
+  setInterval(() => { sample(); render(); }, 1000);
+})();
+</script>
+</body>
+</html>

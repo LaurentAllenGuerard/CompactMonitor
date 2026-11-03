@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>CompactPerf</AssemblyName>
+    <RootNamespace>CompactPerf</RootNamespace>
+    <Version>0.1.0</Version>
+    <Authors>Laurent Allen Guerard</Authors>
+    <Company>Laurent Allen Guerard</Company>
+    <Product>CompactPerf</Product>
+    <Copyright>Copyright © 2026 Laurent Allen Guerard. MIT License.</Copyright>
+    <Description>A compact always-on-top performance widget: CPU, memory, disk, network and GPU.</Description>
+    <RepositoryUrl>https://github.com/LaurentAllenGuerard/CompactMonitor</RepositoryUrl>
+    <ApplicationManifest Condition="$([MSBuild]::IsOSPlatform('Windows'))">app.manifest</ApplicationManifest>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <TieredPGO>true</TieredPGO>
+    <ApplicationIcon>Assets/app.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.22" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.22" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.22" />
+    <PackageReference Include="Avalonia.Diagnostics" Version="11.3.22" Condition="'$(Configuration)' == 'Debug'" />
+    <!-- Windows only: MSFT_PhysicalDisk (media and bus type). Guarded by OperatingSystem.IsWindows() at runtime. -->
+    <PackageReference Include="System.Management" Version="10.0.14" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AvaloniaResource Include="Assets/app.ico" />
+    <AvaloniaResource Include="Assets/app.png" />
+    <None Include="Assets/app.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,932 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Avalonia.Win32;
+using CompactPerf.Native;
+using CompactPerf.Sampling;
+using CompactPerf.Ui;
+
+namespace CompactPerf;
+
+public partial class MainWindow : Window
+{
+    const double RootPadding = 8;      // Root border padding, both sides
+    const double TogglesWidth = ToggleColumn.FoldedWidth; // right of the tiles; it unfolds over them, never wider in the layout
+    const int MaxColumns = 8;
+    const int HotkeyId = 1;
+    const char HotkeyKey = 'P';        // Ctrl+Alt+Shift+P toggles click-through
+
+    readonly string[] _args;
+    readonly Settings _settings;
+    readonly IMetricsProvider _provider;
+    readonly SamplerLoop _loop;
+    readonly DispatcherTimer _geometryTimer;   // debounce after a move or resize: snap to a corner (or stay on screen), save
+    readonly DispatcherTimer _keepTimer;       // every 2 s: stay topmost, stay in the corner (or on screen), hide behind full-screen apps
+    readonly List<Tile> _tiles = new();
+    readonly bool _ephemeral;                  // --screenshot / --size runs never save settings
+    bool _naturalStart;                        // opened at the natural size (nothing saved or given): may widen for the devices found
+    bool _reconciled;                          // the first real device list has been applied
+    bool _contentFitted;                       // the first snapshot has been laid out
+    double _naturalWidth;                      // the tiles' natural width at 1.00x as last fitted (content, not scale)
+    bool _applyingPosition;
+    string? _pinnedKey;
+    TileMetrics _metrics = TileMetrics.Default;
+    PointerPressedEventArgs? _press;
+    Point _pressPoint;
+    Tile? _pressTile;
+    readonly IconToggle _snapToggle = new() { Icon = ToggleIcon.Snap };
+    readonly IconToggle _onTopToggle = new() { Icon = ToggleIcon.OnTop };
+    IconToggle? _pressToggle;
+    bool _dragging;                            // inside Windows' modal move/size loop: placement waits for the drop
+    bool _clickThrough;
+    bool _hiddenForFullScreen;
+    bool _hiddenByUser;                        // hidden from the tray icon: stays hidden until shown from there again
+    bool _pausedForSession;
+    bool _hooked;
+
+    public MainWindow() : this(Array.Empty<string>()) { }
+
+    public MainWindow(string[] args)
+    {
+        _args = args;
+        _settings = Settings.Load();
+        _ephemeral = args.Contains("--screenshot") || args.Contains("--size");
+        _pinnedKey = ArgValue("--pin") ?? _settings.PinnedTile;
+        _clickThrough = _settings.ClickThrough;
+        if (_settings.Opacity <= 0) _settings.Opacity = 1;
+        MetricsOptions.IncludeVirtualAdapters = _settings.ShowVirtualAdapters;
+        MetricsOptions.HideWiredWhenWifi = _settings.HideWiredWhenWifi;
+        MetricsOptions.CheckInternet = _settings.CheckInternet;
+        _metrics = TileMetrics.At(1, _settings.ShowGraphs);
+        InitializeComponent();
+
+        if (!OperatingSystem.IsWindows()) Opacity = Math.Clamp(_settings.Opacity, 0.2, 1); // Windows uses the layered-window alpha instead
+        Tiles.MaxColumns = MaxColumns;
+        BuildPlaceholderTiles();
+        Tiles.Margin = new Thickness(0, 0, TogglesWidth, 0);
+        Toggles.Add(_snapToggle);
+        Toggles.Add(_onTopToggle);
+        UpdateSnapToggle();
+        Topmost = _settings.AlwaysOnTop; // the saved choice over the XAML default
+        UpdateOnTopToggle();
+
+        if (TryParseSize(ArgValue("--size"), out double w, out double h)) { Width = w; Height = h; }
+        else if (_settings.Width > 0 && _settings.Height > 0) { Width = _settings.Width + TogglesWidth; Height = _settings.Height; }
+        else { ApplyPreset(1); _naturalStart = true; }
+
+        _provider = MetricsProvider.Create();
+        _loop = new SamplerLoop(_provider, TimeSpan.FromSeconds(Math.Clamp(_settings.UpdateSeconds <= 0 ? 1 : _settings.UpdateSeconds, 0.25, 10)));
+        _loop.SnapshotReady += OnSnapshot;
+
+        _geometryTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+        _geometryTimer.Tick += (_, _) => { _geometryTimer.Stop(); if (!_dragging) { Place(); SaveGeometry(); } };
+        _keepTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        _keepTimer.Tick += (_, _) => OnKeepTick();
+
+        Opened += OnOpened;
+        PositionChanged += (_, _) => { if (!_applyingPosition && IsLoaded && IsVisible) RestartGeometryTimer(); };
+        SizeChanged += (_, _) => { if (IsLoaded) { UpdateScale(); RestartGeometryTimer(); } };
+        ScalingChanged += (_, _) => RestartGeometryTimer();
+        Closed += OnClosed;
+
+        Root.PointerPressed += OnPointerPressed;
+        Root.PointerMoved += OnPointerMoved;
+        Root.PointerReleased += OnPointerReleased;
+        Root.PointerExited += (_, _) => Root.Cursor = Cursor.Default;
+    }
+
+    bool _openedOnce;
+
+    /// <summary>Raised when the tray menu's state (visible, click-through) may have changed.</summary>
+    public event Action<MainWindow>? TrayStateChanged;
+    void NotifyTray() => TrayStateChanged?.Invoke(this);
+
+    public bool IsEphemeral => _ephemeral;
+    public bool IsClickThrough => _clickThrough;
+
+    /// <summary>Tray icon: hide the widget (sampling pauses) or bring it back to its corner.</summary>
+    public void ToggleVisibility()
+    {
+        if (IsVisible)
+        {
+            _hiddenByUser = true;
+            Hide();
+            _loop.Pause();
+            Log.Write("hidden from the tray");
+        }
+        else
+        {
+            _hiddenByUser = false;
+            _hiddenForFullScreen = false;
+            Show();
+            if (OperatingSystem.IsWindows()) WindowsChrome.BringToFront(this); // asked for: in front even when not on top
+            if (!_pausedForSession) _loop.Resume();
+            Log.Write("shown from the tray");
+        }
+        NotifyTray();
+    }
+
+    void OnOpened(object? sender, EventArgs e)
+    {
+        if (_openedOnce)
+        {
+            // Show() after Hide() raises Opened again on the same HWND: just make sure the chrome is still applied.
+            WindowsChrome.Apply(this);
+            ApplyLayering();
+            return;
+        }
+        _openedOnce = true;
+        WindowsChrome.Apply(this);
+        ApplyLayering();
+        if (OperatingSystem.IsWindows() && !_ephemeral)
+        {
+            WindowsChrome.RegisterHotkey(this, HotkeyId, HotkeyKey);
+            WindowsChrome.RegisterSessionNotifications(this, true);
+            Win32Properties.AddWndProcHookCallback(this, WndProcHook);
+            _hooked = true;
+        }
+        UpdateScale();
+        ApplyInitialPosition();
+        _keepTimer.Start();
+        if (!_args.Contains("--no-sampling")) _loop.Start(); // --no-sampling: measure the UI's own idle cost
+        Log.Write($"opened: position={Position} size={Width}x{Height} client={ClientSize} scaling={RenderScaling} provider={_provider.Name} scale={_metrics.Name} clickThrough={_clickThrough} opacity={_settings.Opacity:0.00} hideOnFullScreen={_settings.HideOnFullScreen} snapToCorner={_settings.SnapToCorner} alwaysOnTop={_settings.AlwaysOnTop}");
+        LogNaturalSizes();
+
+        if (ArgValue("--screenshot") is { } path)
+            ScheduleScreenshot(path, ArgValue("--delay") is { } d && double.TryParse(d, CultureInfo.InvariantCulture, out var secs) ? secs : 6);
+        NotifyTray();
+    }
+
+    void OnClosed(object? sender, EventArgs e)
+    {
+        _keepTimer.Stop();
+        if (OperatingSystem.IsWindows() && _hooked)
+        {
+            WindowsChrome.UnregisterHotkey(this, HotkeyId);
+            WindowsChrome.RegisterSessionNotifications(this, false);
+            Win32Properties.RemoveWndProcHookCallback(this, WndProcHook);
+        }
+        _loop.Dispose();
+        _provider.Dispose();
+        Log.Write("window closed");
+    }
+
+    // ---- Windows messages: hotkey, session lock, sleep, display change, drags ------------------
+
+    nint WndProcHook(nint hWnd, uint msg, nint wParam, nint lParam, ref bool handled)
+    {
+        try { HandleMessage(msg, wParam, ref handled); }
+        catch (Exception ex) { Log.Write($"message 0x{msg:X} handler failed: {ex}"); }
+        return 0;
+    }
+
+    void HandleMessage(uint msg, nint wParam, ref bool handled)
+    {
+        switch (msg)
+        {
+            case WindowsChrome.WM_HOTKEY when (int)wParam == HotkeyId:
+                ToggleClickThrough();
+                handled = true;
+                break;
+            case WindowsChrome.WM_DEVICECHANGE:
+                _provider.NotifyDeviceChange(); // a disk, adapter or GPU came or went: static facts are re-read
+                break;
+            case WindowsChrome.WM_WTSSESSION_CHANGE:
+                if ((int)wParam == WindowsChrome.WTS_SESSION_LOCK) OnSessionLocked();
+                else if ((int)wParam == WindowsChrome.WTS_SESSION_UNLOCK) OnSessionUnlocked();
+                break;
+            case WindowsChrome.WM_POWERBROADCAST:
+                if ((int)wParam == WindowsChrome.PBT_APMSUSPEND) OnSuspend();
+                else if ((int)wParam is WindowsChrome.PBT_APMRESUMEAUTOMATIC or WindowsChrome.PBT_APMRESUMESUSPEND) OnResume();
+                break;
+            case WindowsChrome.WM_DISPLAYCHANGE:
+                Log.Write("display changed");
+                RestartGeometryTimer();
+                break;
+            case WindowsChrome.WM_ENTERSIZEMOVE: // a drag started: the timers keep firing inside Windows' modal loop
+                _dragging = true;
+                break;
+            case WindowsChrome.WM_EXITSIZEMOVE:
+                _dragging = false;
+                RestartGeometryTimer(); // snap or keep on screen once, at the drop
+                break;
+            case WindowsChrome.WM_APP_FORCE_FULLSCREEN: // test hook: wParam 1 pretends a full-screen app is in front, 0 clears it
+                _forcedFullScreen = (int)wParam != 0;
+                Log.Write($"test hook: forced full-screen = {_forcedFullScreen}");
+                CheckFullScreen();
+                handled = true;
+                break;
+        }
+    }
+
+    bool _forcedFullScreen;
+
+    void OnSessionLocked()
+    {
+        _pausedForSession = true;
+        _loop.Pause();
+        Log.Write("session locked");
+    }
+
+    void OnSessionUnlocked()
+    {
+        _pausedForSession = false;
+        Log.Write("session unlocked");
+        if (!_hiddenForFullScreen && !_hiddenByUser) _loop.Resume();
+        WindowsChrome.ReassertTopmost(this);
+        RestartGeometryTimer();
+    }
+
+    void OnSuspend()
+    {
+        _loop.Pause();
+        Log.Write("suspending");
+    }
+
+    void OnResume()
+    {
+        Log.Write("resumed");
+        DispatcherTimer.RunOnce(() =>
+        {
+            if (!_pausedForSession && !_hiddenForFullScreen && !_hiddenByUser) _loop.Resume();
+            WindowsChrome.ReassertTopmost(this);
+            RestartGeometryTimer();
+        }, TimeSpan.FromSeconds(2));
+    }
+
+    void OnKeepTick()
+    {
+        try
+        {
+            if (_hiddenByUser) return;
+            CheckFullScreen();
+            if (_hiddenForFullScreen) return;
+            WindowsChrome.ReassertTopmost(this);
+            if (!_dragging) Place();
+        }
+        catch (Exception ex) { Log.Write("keep-alive tick failed: " + ex); }
+    }
+
+    /// <summary>Hides the widget (and pauses sampling) while a full-screen app is in front on its monitor.</summary>
+    void CheckFullScreen()
+    {
+        bool shouldHide = !_ephemeral && _settings.HideOnFullScreen && OperatingSystem.IsWindows()
+                          && (_forcedFullScreen || WindowsChrome.IsFullScreenAppInFront(this));
+        if (shouldHide && !_hiddenForFullScreen)
+        {
+            _hiddenForFullScreen = true;
+            Hide();
+            _loop.Pause();
+            Log.Write("hidden: full-screen app in front");
+            NotifyTray();
+        }
+        else if (!shouldHide && _hiddenForFullScreen)
+        {
+            _hiddenForFullScreen = false;
+            Show();
+            WindowsChrome.ReassertTopmost(this);
+            if (!_pausedForSession) _loop.Resume();
+            Log.Write("shown again: full-screen app gone");
+            NotifyTray();
+        }
+    }
+
+    void ApplyLayering()
+    {
+        if (OperatingSystem.IsWindows()) WindowsChrome.ApplyLayering(this, _settings.Opacity, _clickThrough);
+        else Opacity = Math.Clamp(_settings.Opacity, 0.2, 1);
+    }
+
+    public void ToggleClickThrough()
+    {
+        _clickThrough = !_clickThrough;
+        _settings.ClickThrough = _clickThrough;
+        ApplyLayering();
+        if (!_ephemeral) _settings.Save();
+        Log.Write($"click-through {(_clickThrough ? "on" : "off")}");
+        NotifyTray();
+    }
+
+    /// <summary>The toggle and the menu item: off, other windows can cover the widget, and a click on it brings it forward.</summary>
+    void ToggleOnTop()
+    {
+        _settings.AlwaysOnTop = !_settings.AlwaysOnTop;
+        Topmost = _settings.AlwaysOnTop;
+        UpdateOnTopToggle();
+        if (!_ephemeral) _settings.Save();
+        Log.Write($"always on top {(_settings.AlwaysOnTop ? "on" : "off")}");
+    }
+
+    void UpdateOnTopToggle()
+    {
+        _onTopToggle.IsOn = _settings.AlwaysOnTop;
+        ToolTip.SetTip(_onTopToggle, _settings.AlwaysOnTop
+            ? "Always on top: on. The widget stays above other windows."
+            : "Always on top: off. Other windows can cover the widget; click it to bring it forward.");
+    }
+
+    // ---- tiles -------------------------------------------------------------------------------
+
+    void BuildPlaceholderTiles()
+    {
+        _tiles.Add(new Tile(TileKind.Cpu, "cpu", "CPU"));
+        _tiles.Add(new Tile(TileKind.Memory, "mem", "Memory"));
+        _tiles.Add(new Tile(TileKind.Disk, "disk:0", "Disk 0"));
+        _tiles.Add(new Tile(TileKind.Net, "net:?", "Network"));
+        _tiles.Add(new Tile(TileKind.Gpu, "gpu:0", "GPU 0"));
+        foreach (var t in _tiles) { t.Metrics = _metrics; Tiles.Children.Add(t); }
+        ApplyPinState();
+    }
+
+    /// <summary>One tile per device Task Manager would list; existing tiles keep their history.</summary>
+    void ReconcileTiles(Snapshot s)
+    {
+        bool wasSingleRow = CurrentColumns >= _tiles.Count;  // everything on one row before the change: keep it that way
+        bool first = !_reconciled;
+        var wanted = new List<(string Key, TileKind Kind, string Label)> { ("cpu", TileKind.Cpu, "CPU"), ("mem", TileKind.Memory, "Memory") };
+        // a sampler that failed this tick keeps the tiles it had (they show "–"); only a successful read can remove a device
+        if (s.HasFailed("disk")) wanted.AddRange(_tiles.Where(t => t.Kind == TileKind.Disk).Select(t => (t.Key, t.Kind, t.DisplayName)));
+        else foreach (var d in s.Disks) wanted.Add(($"disk:{d.Index}", TileKind.Disk, $"Disk {d.Index}"));
+        // no adapter up at all keeps the network cards too (they show "–"): a lost link then reads as a dark red card
+        // from the internet check, not as a card that vanished
+        if (s.HasFailed("network") || s.Nets.Count == 0) wanted.AddRange(_tiles.Where(t => t.Kind == TileKind.Net).Select(t => (t.Key, t.Kind, t.DisplayName)));
+        else foreach (var n in s.Nets) wanted.Add(($"net:{n.Name}", TileKind.Net, n.Name));
+        if (s.HasFailed("gpu")) wanted.AddRange(_tiles.Where(t => t.Kind == TileKind.Gpu).Select(t => (t.Key, t.Kind, t.DisplayName)));
+        else foreach (var g in s.Gpus) wanted.Add(($"gpu:{g.Index}", TileKind.Gpu, $"GPU {g.Index}"));
+        if (s.Disks.Count == 0 && s.Nets.Count == 0 && s.Gpus.Count == 0 && s.Failed is null) return; // keep placeholders until the provider reports devices
+
+        _reconciled = true;
+        if (wanted.Select(w => w.Key).SequenceEqual(_tiles.Select(t => t.Key))) return;
+
+        var byKey = _tiles.ToDictionary(t => t.Key);
+        _tiles.Clear();
+        Tiles.Children.Clear();
+        foreach (var (key, kind, label) in wanted)
+        {
+            var tile = byKey.TryGetValue(key, out var existing) ? existing : new Tile(kind, key, label);
+            tile.Metrics = _metrics;
+            _tiles.Add(tile);
+            Tiles.Children.Add(tile);
+        }
+        if (_pinnedKey is not null && _pinnedKey.StartsWith("net", StringComparison.Ordinal) && !_tiles.Any(t => t.Key == _pinnedKey))
+            _pinnedKey = _tiles.FirstOrDefault(t => t.Kind == TileKind.Net)?.Key;
+        ApplyPinState();
+        Log.Write("tiles: " + string.Join(", ", _tiles.Select(t => t.Key)));
+        LogNaturalSizes();
+        if (IsLoaded)
+        {
+            // a tile came or went (adapter plugged, disk removed): a single row stays single and the window widens
+            // for it (the resize re-fits the scale); any other layout re-fits inside the window as it is, and so
+            // does the first device list of a run that opened at a saved or given size
+            if (wasSingleRow && (!first || _naturalStart)) { Tiles.FixedColumns = _tiles.Count; GrowToContent(); }
+            else UpdateScale();
+        }
+    }
+
+    /// <summary>
+    /// A tile's natural size can change after a sample (the CPU card grows for its core grid, a label or a widest
+    /// value changes): a single row widens for it like for a new tile, any other layout re-fits in place. Compared
+    /// at 1.00x so that the user's own resizes never count as a content change.
+    /// </summary>
+    void RefitToContent()
+    {
+        if (!IsLoaded || _tiles.Count == 0) return;
+        var unit = TileMetrics.At(1, _settings.ShowGraphs);
+        double natural = ReflowPanel.Natural(_tiles.Select(t => t.SizeFor(unit)).ToList(), CurrentColumns).Width;
+        bool first = !_contentFitted;
+        _contentFitted = true;
+        if (Math.Abs(natural - _naturalWidth) < 1) return;
+        _naturalWidth = natural;
+        if (CurrentColumns >= _tiles.Count && (!first || _naturalStart)) { Tiles.FixedColumns = _tiles.Count; GrowToContent(); }
+        else UpdateScale();
+        LogNaturalSizes();
+    }
+
+    /// <summary>The column count the panel is laying out: FixedColumns is set before the panel has re-measured.</summary>
+    int CurrentColumns => Tiles.FixedColumns > 0 ? Math.Min(Tiles.FixedColumns, Math.Max(1, _tiles.Count)) : Math.Max(1, Tiles.Columns);
+
+    /// <summary>Grows the window so every tile fits on one row at the current scale; never shrinks it.</summary>
+    void GrowToContent()
+    {
+        if (_tiles.Count == 0) return;
+        var natural = ReflowPanel.Natural(_tiles.Select(t => t.SizeFor(_metrics)).ToList(), _tiles.Count);
+        double width = Math.Ceiling(natural.Width + RootPadding + TogglesWidth);
+        double height = Math.Ceiling(natural.Height + RootPadding + DetailsHeight);
+        // grow only: smaller content keeps the window as the user left it
+        if (width > Width + 0.5) Width = width;
+        if (height > Height + 0.5) Height = height;
+    }
+
+    void OnSnapshot(Snapshot s)
+    {
+        if (_args.Contains("--no-ui-update")) return; // measure sampling without any UI work
+        try
+        {
+            ReconcileTiles(s);
+            foreach (var tile in _tiles)
+            {
+                switch (tile.Kind)
+                {
+                    case TileKind.Cpu: tile.SetCpu(s.Cpu); break;
+                    case TileKind.Memory: tile.SetMemory(s.Memory); break;
+                    case TileKind.Disk: tile.SetDisk(s.Disks.FirstOrDefault(d => $"disk:{d.Index}" == tile.Key)); break;
+                    case TileKind.Net: tile.SetNet(s.Nets.FirstOrDefault(n => $"net:{n.Name}" == tile.Key), s.InternetFailures); break;
+                    case TileKind.Gpu: tile.SetGpu(s.Gpus.FirstOrDefault(g => $"gpu:{g.Index}" == tile.Key)); break;
+                }
+            }
+            RefitToContent();
+            RefreshDetails();
+        }
+        catch (Exception ex) { Log.Write("snapshot UI update failed: " + ex); }
+    }
+
+    // ---- pinning and details ----------------------------------------------------------------
+
+    void SetPinned(string? key)
+    {
+        _pinnedKey = key;
+        _settings.PinnedTile = key;
+        ApplyPinState();
+        RefreshDetails();
+        if (!_ephemeral) _settings.Save();
+    }
+
+    /// <summary>Height the details row takes under the tiles (0 while hidden), margin included.</summary>
+    double DetailsHeight => Details.IsVisible ? Details.DesiredSize.Height : 0;
+
+    void ApplyPinState()
+    {
+        foreach (var t in _tiles) t.Pinned = t.Key == _pinnedKey;
+    }
+
+    /// <summary>
+    /// Shows or hides the pinned tile's details and moves the window's bottom edge by exactly the row's change in
+    /// height, so the tiles keep their scale: the window is the tiles plus the row, never the other way round.
+    /// </summary>
+    void RefreshDetails()
+    {
+        double before = DetailsHeight;
+        var pinned = _tiles.FirstOrDefault(t => t.Key == _pinnedKey);
+        if (pinned is null || (pinned.Details.Count == 0 && pinned.DetailsLeading is null))
+        {
+            if (!Details.IsVisible) return;
+            Details.Hide();
+        }
+        else if (!Details.Show(pinned.DetailsLeading, pinned.Details, _metrics)) return; // unchanged text, same height
+        if (!IsLoaded) return;
+        if (Details.IsVisible)
+        {
+            // Measure() returns the cached size when the constraint is unchanged, even after the row's children
+            // changed, so invalidate first to get the row's real height now rather than after the next layout pass.
+            Details.InvalidateMeasure();
+            Details.Measure(new Size(Math.Max(0, ClientSize.Width - RootPadding), double.PositiveInfinity));
+        }
+        double delta = DetailsHeight - before;
+        if (Math.Abs(delta) >= 1) Height = Math.Ceiling(Height + delta);
+    }
+
+    /// <summary>Sets the window height to the tiles plus the details row at the current width and density.</summary>
+    void FitHeightToContent()
+    {
+        if (_tiles.Count == 0) return;
+        double width = ClientSize.Width > 0 ? ClientSize.Width : Width;
+        var sizes = _tiles.Select(t => t.SizeFor(_metrics)).ToList();
+        int cols = Tiles.FixedColumns > 0 ? Tiles.FixedColumns : ReflowPanel.Fit(sizes, width - RootPadding - TogglesWidth, MaxColumns).Cols;
+        var fit = ReflowPanel.Natural(sizes, cols);
+        double detailsH = 0;
+        if (Details.IsVisible)
+        {
+            // Measure() returns the cached size when the constraint is unchanged, even after the row's children
+            // changed, so invalidate first to get the row's real height now rather than after the next layout pass.
+            Details.InvalidateMeasure();
+            Details.Measure(new Size(width - RootPadding, double.PositiveInfinity));
+            detailsH = Details.DesiredSize.Height;
+        }
+        double height = Math.Ceiling(fit.Height + RootPadding + detailsH);
+        if (Math.Abs(height - Height) >= 1) Height = height;
+    }
+
+    // ---- scale and presets ------------------------------------------------------------------
+
+    /// <summary>
+    /// Fits the content to the window: the column count and scale at which the tiles are biggest inside the
+    /// client area (a wide window is one big row, a square one two or three rows, a narrow one a column);
+    /// the tiles are then drawn at that scale and any spare height goes to their graph rows.
+    /// </summary>
+    void UpdateScale()
+    {
+        if (_tiles.Count == 0) return;
+        double availW = ClientSize.Width - RootPadding - TogglesWidth;
+        double availH = ClientSize.Height - RootPadding - (Details.IsVisible ? Details.DesiredSize.Height : 0);
+        if (availW <= 0 || availH <= 0) return;
+        var unit = TileMetrics.At(1, _settings.ShowGraphs);
+        var (cols, scale) = ReflowPanel.BestFit(_tiles.Select(t => t.SizeFor(unit)).ToList(), availW, availH, MaxColumns);
+        var target = TileMetrics.At(scale, _settings.ShowGraphs);
+        // glyph widths are not perfectly linear in the font size: step down until the real size fits
+        for (int i = 0; i < 10 && target.Scale > TileMetrics.MinScale; i++)
+        {
+            var nat = ReflowPanel.Natural(_tiles.Select(t => t.SizeFor(target)).ToList(), cols);
+            if (nat.Width <= availW + 0.5 && nat.Height <= availH + 0.5) break;
+            target = TileMetrics.At(target.Scale - 0.01, _settings.ShowGraphs);
+        }
+        Tiles.FixedColumns = cols;
+        ApplyMetrics(target);
+    }
+
+    void ApplyMetrics(TileMetrics target)
+    {
+        if (target.Equals(_metrics)) return;
+        _metrics = target;
+        foreach (var t in _tiles) t.Metrics = target;
+        Toggles.Margin = new Thickness(0, target.CardMargin, 0, target.CardMargin); // the column spans the cards' height
+        // only a row already showing is redrawn at the new size: showing it is RefreshDetails' job, which also grows
+        // the window for it (shown from here at start-up, the row covered the cards and every save shrank the height)
+        var pinned = _tiles.FirstOrDefault(t => t.Key == _pinnedKey);
+        if (pinned is not null && Details.IsVisible) Details.Show(pinned.DetailsLeading, pinned.Details, _metrics);
+    }
+
+    /// <summary>Resizes the window to the natural size of the tiles in the given number of rows, at the current scale unless one is given.</summary>
+    void ApplyPreset(int rows, double? scale = null)
+    {
+        int n = _tiles.Count;
+        if (n == 0) return;
+        int cols = Math.Clamp((n + rows - 1) / rows, 1, MaxColumns);
+        var m = scale is { } s ? TileMetrics.At(s, _settings.ShowGraphs) : _metrics;
+        var natural = ReflowPanel.Natural(_tiles.Select(t => t.SizeFor(m)).ToList(), cols);
+        Tiles.FixedColumns = cols;
+        ApplyMetrics(m);
+        double detailsH = 0;
+        if (Details.IsVisible)
+        {
+            Details.InvalidateMeasure();
+            Details.Measure(new Size(natural.Width + TogglesWidth, double.PositiveInfinity)); // the row spans the toggles too
+            detailsH = Details.DesiredSize.Height;
+        }
+        Width = Math.Ceiling(natural.Width + RootPadding + TogglesWidth);
+        Height = Math.Ceiling(natural.Height + RootPadding + detailsH);
+    }
+
+    void LogNaturalSizes()
+    {
+        int n = _tiles.Count;
+        if (n == 0) return;
+        var unit = _tiles.Select(t => t.SizeFor(TileMetrics.At(1, _settings.ShowGraphs))).ToList();
+        var parts = new List<string>();
+        for (int cols = Math.Min(n, MaxColumns); cols >= 1; cols--)
+        {
+            var a = ReflowPanel.Natural(unit, cols);
+            parts.Add($"{cols} cols: {a.Width + RootPadding + TogglesWidth:0}x{a.Height + RootPadding:0}");
+        }
+        Log.Write($"natural window sizes at 1.00x: {string.Join("; ", parts)}; now {_metrics.Name} in {Tiles.Columns} cols");
+    }
+
+    // ---- geometry ----------------------------------------------------------------------------
+
+    void ApplyInitialPosition()
+    {
+        if (!_ephemeral && _settings.X is { } x && _settings.Y is { } y && Screens.ScreenFromPoint(new PixelPoint(x, y)) is not null)
+        {
+            SetPosition(new PixelPoint(x, y));
+            Place(); // when snapping, the saved position decides the corner
+        }
+        else
+        {
+            // First start: the top-right corner of the largest screen (the 4K monitor when there is one).
+            var largest = Screens.All.OrderByDescending(s => (long)s.Bounds.Width * s.Bounds.Height).FirstOrDefault() ?? Screens.Primary;
+            PlaceAtCorner(Math.Clamp(_settings.Corner, 0, 3), largest);
+        }
+    }
+
+    /// <summary>The toggle and the menu item: on, the window goes to the nearest corner now; off, it stays where it is.</summary>
+    void ToggleSnap()
+    {
+        _settings.SnapToCorner = !_settings.SnapToCorner;
+        if (_settings.SnapToCorner) SnapToCorner();
+        UpdateSnapToggle();
+        SaveGeometry();
+        Log.Write($"snap to corner {(_settings.SnapToCorner ? "on" : "off")}: position={Position}");
+    }
+
+    void UpdateSnapToggle()
+    {
+        _snapToggle.IsOn = _settings.SnapToCorner;
+        _snapToggle.Corner = _settings.Corner;
+        ToolTip.SetTip(_snapToggle, _settings.SnapToCorner
+            ? "Snap to corner: on. A dropped widget moves to the nearest corner of its screen."
+            : "Snap to corner: off. The widget stays where you drop it.");
+    }
+
+    /// <summary>Snapping on: to the nearest corner. Off: where it is, back inside its screen's work area if it left it.</summary>
+    void Place()
+    {
+        if (_settings.SnapToCorner) SnapToCorner();
+        else KeepOnScreen();
+    }
+
+    /// <summary>Moves the window to the nearest corner of the screen it is on and remembers that corner.</summary>
+    void SnapToCorner()
+    {
+        var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+        if (screen is null) return;
+        var area = screen.WorkingArea;
+        var (w, h) = PixelSizeOn(screen);
+        int cx = Position.X + w / 2, cy = Position.Y + h / 2;
+        bool right = cx >= area.X + area.Width / 2, bottom = cy >= area.Y + area.Height / 2;
+        _settings.Corner = (right ? 1 : 0) + (bottom ? 2 : 0);
+        _snapToggle.Corner = _settings.Corner;
+        PlaceAtCorner(_settings.Corner, screen);
+    }
+
+    /// <summary>
+    /// Moves the window only as far as it takes to lie inside the work area of the screen it is mostly on (the primary
+    /// one when it is on none, e.g. after a monitor was unplugged); a window already inside stays where it is.
+    /// </summary>
+    void KeepOnScreen()
+    {
+        var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+        if (screen is null) return;
+        var area = screen.WorkingArea;
+        var (w, h) = PixelSizeOn(screen);
+        var target = new PixelPoint(Math.Clamp(Position.X, area.X, Math.Max(area.X, area.Right - w)),
+                                    Math.Clamp(Position.Y, area.Y, Math.Max(area.Y, area.Bottom - h)));
+        if (target != Position) SetPosition(target);
+    }
+
+    /// <summary>Puts the window 8 DIP inside the given corner (0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right) of the work area.</summary>
+    void PlaceAtCorner(int corner, Screen? screen)
+    {
+        screen ??= Screens.Primary;
+        if (screen is null) return;
+        var area = screen.WorkingArea;
+        var (w, h) = PixelSizeOn(screen);
+        int inset = (int)Math.Round(8 * screen.Scaling);
+        bool right = (corner & 1) != 0, bottom = (corner & 2) != 0;
+        var target = new PixelPoint(right ? area.Right - w - inset : area.X + inset,
+                                    bottom ? area.Bottom - h - inset : area.Y + inset);
+        if (target != Position) SetPosition(target);
+    }
+
+    (int Width, int Height) PixelSizeOn(Screen screen)
+    {
+        double w = ClientSize.Width > 0 ? ClientSize.Width : Width;
+        double h = ClientSize.Height > 0 ? ClientSize.Height : Height;
+        return ((int)Math.Round(w * screen.Scaling), (int)Math.Round(h * screen.Scaling));
+    }
+
+    void SetPosition(PixelPoint position)
+    {
+        _applyingPosition = true;
+        Position = position;
+        _applyingPosition = false;
+    }
+
+    void RestartGeometryTimer() { _geometryTimer.Stop(); _geometryTimer.Start(); }
+
+    void SaveGeometry()
+    {
+        if (_ephemeral || _hiddenForFullScreen || _hiddenByUser) return;
+        _settings.Width = Width - TogglesWidth;    // the tiles' own width: the toggle column adds itself back
+        _settings.Height = Height - DetailsHeight; // the tiles' own height: the row adds itself back when it shows
+        _settings.X = Position.X;
+        _settings.Y = Position.Y;
+        _settings.Save();
+    }
+
+    // ---- pointer: click pins a tile or flips a toggle, a drag moves the window, the edges and corners resize it --
+
+    static readonly Cursor SizeWE = new(StandardCursorType.SizeWestEast), SizeNS = new(StandardCursorType.SizeNorthSouth),
+        SizeNWSE = new(StandardCursorType.TopLeftCorner), SizeNESW = new(StandardCursorType.TopRightCorner);
+
+    /// <summary>Which window edge the point is on: 5-DIP bands along the sides, 10-DIP squares at the corners (all inside the padding).</summary>
+    WindowEdge? EdgeAt(Point p)
+    {
+        const double band = 5, corner = 10;
+        double w = Bounds.Width, h = Bounds.Height;
+        bool cl = p.X < corner, cr = p.X > w - corner, ct = p.Y < corner, cb = p.Y > h - corner;
+        if (cl && ct) return WindowEdge.NorthWest;
+        if (cr && ct) return WindowEdge.NorthEast;
+        if (cl && cb) return WindowEdge.SouthWest;
+        if (cr && cb) return WindowEdge.SouthEast;
+        if (p.X < band) return WindowEdge.West;
+        if (p.X > w - band) return WindowEdge.East;
+        if (p.Y < band) return WindowEdge.North;
+        if (p.Y > h - band) return WindowEdge.South;
+        return null;
+    }
+
+    static Cursor CursorFor(WindowEdge? edge) => edge switch
+    {
+        WindowEdge.West or WindowEdge.East => SizeWE,
+        WindowEdge.North or WindowEdge.South => SizeNS,
+        WindowEdge.NorthWest or WindowEdge.SouthEast => SizeNWSE,
+        WindowEdge.NorthEast or WindowEdge.SouthWest => SizeNESW,
+        _ => Cursor.Default,
+    };
+
+    void OnPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!Topmost) WindowsChrome.BringToFront(this); // not on top: any click on it brings it forward
+        var point = e.GetCurrentPoint(this);
+        if (!point.Properties.IsLeftButtonPressed) return;
+        var p = point.Position;
+        if (EdgeAt(p) is { } edge)
+        {
+            BeginResizeDrag(edge, e);
+            return;
+        }
+        _press = e;
+        _pressPoint = p;
+        _pressTile = (e.Source as Visual)?.FindAncestorOfType<Tile>(includeSelf: true);
+        _pressToggle = (e.Source as Visual)?.FindAncestorOfType<IconToggle>(includeSelf: true);
+    }
+
+    void OnPointerMoved(object? sender, PointerEventArgs e)
+    {
+        var p = e.GetPosition(this);
+        if (_press is null)
+        {
+            Root.Cursor = CursorFor(EdgeAt(p)); // the tiles inherit it
+            return;
+        }
+        if (Math.Abs(p.X - _pressPoint.X) > 4 || Math.Abs(p.Y - _pressPoint.Y) > 4)
+        {
+            var press = _press;
+            _press = null;
+            _pressTile = null;
+            _pressToggle = null;
+            BeginMoveDrag(press);
+        }
+    }
+
+    void OnPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (_press is null) return;
+        _press = null;
+        if (_pressTile is { } tile)
+            SetPinned(_pinnedKey == tile.Key ? null : tile.Key);
+        else if (_pressToggle == _snapToggle)
+            ToggleSnap();
+        else if (_pressToggle == _onTopToggle)
+            ToggleOnTop();
+        _pressTile = null;
+        _pressToggle = null;
+    }
+
+    // ---- context menu --------------------------------------------------------------------------
+
+    void OnMenuOpening(object? sender, CancelEventArgs e)
+    {
+        foreach (var item in OpacityMenu.Items.OfType<MenuItem>())
+            item.IsChecked = item.Tag is string tag && double.TryParse(tag, CultureInfo.InvariantCulture, out var v) && Math.Abs(v - _settings.Opacity) < 0.01;
+        SnapItem.IsChecked = _settings.SnapToCorner;
+        OnTopItem.IsChecked = _settings.AlwaysOnTop;
+        ClickThroughItem.IsChecked = _clickThrough;
+        FullScreenItem.IsChecked = _settings.HideOnFullScreen;
+        VirtualItem.IsChecked = _settings.ShowVirtualAdapters;
+        WiredItem.IsChecked = _settings.HideWiredWhenWifi;
+        InternetItem.IsChecked = _settings.CheckInternet;
+        GraphsItem.IsChecked = _settings.ShowGraphs;
+        AutostartItem.Header = OperatingSystem.IsWindows() ? "Start with Windows" : "Start at login";
+        AutostartItem.IsChecked = Autostart.IsEnabled();
+    }
+
+    void OnSpeed(object? sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string tag } && double.TryParse(tag, CultureInfo.InvariantCulture, out var seconds))
+        {
+            _loop.Interval = TimeSpan.FromSeconds(seconds);
+            _settings.UpdateSeconds = seconds;
+            if (!_ephemeral) _settings.Save();
+        }
+    }
+
+    void OnPreset(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { Tag: string tag }) return;
+        if (tag == "reset") { ApplyPreset(Math.Max(1, Tiles.Rows), scale: 1); return; }
+        int rows = tag == "column" ? Math.Max(1, _tiles.Count) : int.Parse(tag, CultureInfo.InvariantCulture);
+        ApplyPreset(rows);
+    }
+
+    void OnOpacity(object? sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string tag } && double.TryParse(tag, CultureInfo.InvariantCulture, out var opacity))
+        {
+            _settings.Opacity = Math.Clamp(opacity, 0.2, 1);
+            ApplyLayering();
+            if (!_ephemeral) _settings.Save();
+        }
+    }
+
+    void OnSnap(object? sender, RoutedEventArgs e) => ToggleSnap();
+
+    void OnAlwaysOnTop(object? sender, RoutedEventArgs e) => ToggleOnTop();
+
+    void OnClickThrough(object? sender, RoutedEventArgs e) => ToggleClickThrough();
+
+    void OnHideFullScreen(object? sender, RoutedEventArgs e)
+    {
+        _settings.HideOnFullScreen = !_settings.HideOnFullScreen;
+        if (!_ephemeral) _settings.Save();
+        CheckFullScreen();
+    }
+
+    void OnAutostart(object? sender, RoutedEventArgs e) => Autostart.Set(!Autostart.IsEnabled());
+
+    void OnGraphs(object? sender, RoutedEventArgs e)
+    {
+        _settings.ShowGraphs = !_settings.ShowGraphs;
+        ApplyMetrics(TileMetrics.At(_metrics.Scale, _settings.ShowGraphs));
+        RefreshDetails();
+        FitHeightToContent();
+        if (!_ephemeral) _settings.Save();
+    }
+
+    void OnHideWired(object? sender, RoutedEventArgs e)
+    {
+        _settings.HideWiredWhenWifi = !_settings.HideWiredWhenWifi;
+        MetricsOptions.HideWiredWhenWifi = _settings.HideWiredWhenWifi; // the next snapshot reconciles the tiles
+        if (!_ephemeral) _settings.Save();
+    }
+
+    void OnCheckInternet(object? sender, RoutedEventArgs e)
+    {
+        _settings.CheckInternet = !_settings.CheckInternet;
+        MetricsOptions.CheckInternet = _settings.CheckInternet; // the next sample starts or drops the check
+        if (!_ephemeral) _settings.Save();
+    }
+
+    void OnVirtualAdapters(object? sender, RoutedEventArgs e)
+    {
+        _settings.ShowVirtualAdapters = !_settings.ShowVirtualAdapters;
+        MetricsOptions.IncludeVirtualAdapters = _settings.ShowVirtualAdapters;
+        _provider.NotifyDeviceChange(); // the adapter list is re-read at the next tick and the tiles reconcile
+        if (!_ephemeral) _settings.Save();
+    }
+
+    void OnUnpin(object? sender, RoutedEventArgs e) => SetPinned(null);
+
+    void OnOpenTaskManager(object? sender, RoutedEventArgs e) => OpenSystemMonitor();
+
+    void OnAbout(object? sender, RoutedEventArgs e) => AboutWindow.Open();
+
+    public static void OpenSystemMonitor()
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows()) Process.Start(new ProcessStartInfo("taskmgr.exe") { UseShellExecute = true });
+            else if (OperatingSystem.IsMacOS()) Process.Start(new ProcessStartInfo("open", "-a \"Activity Monitor\"") { UseShellExecute = false });
+            else Process.Start(new ProcessStartInfo("gnome-system-monitor") { UseShellExecute = false });
+        }
+        catch (Exception ex) { Log.Write("open monitor failed: " + ex.Message); }
+    }
+
+    void OnExit(object? sender, RoutedEventArgs e) => Close();
+
+    // ---- debugging aids ----------------------------------------------------------------------
+
+    string? ArgValue(string name)
+    {
+        int i = Array.IndexOf(_args, name);
+        return i >= 0 && i + 1 < _args.Length ? _args[i + 1] : null;
+    }
+
+    static bool TryParseSize(string? text, out double w, out double h)
+    {
+        w = h = 0;
+        if (text is null) return false;
+        var parts = text.Split('x', 'X');
+        return parts.Length == 2
+            && double.TryParse(parts[0], CultureInfo.InvariantCulture, out w)
+            && double.TryParse(parts[1], CultureInfo.InvariantCulture, out h)
+            && w > 0 && h > 0;
+    }
+
+    /// <summary>Renders the window content to a PNG after a delay and exits.</summary>
+    void ScheduleScreenshot(string path, double delaySeconds)
+    {
+        DispatcherTimer.RunOnce(() =>
+        {
+            try
+            {
+                double scale = RenderScaling;
+                var size = new PixelSize((int)Math.Ceiling(Root.Bounds.Width * scale), (int)Math.Ceiling(Root.Bounds.Height * scale));
+                using var bitmap = new RenderTargetBitmap(size, new Vector(96 * scale, 96 * scale));
+                bitmap.Render(Root);
+                bitmap.Save(path);
+                Log.Write($"screenshot saved to {path} ({size.Width}x{size.Height}) position={Position} client={ClientSize} columns={Tiles.Columns} rows={Tiles.Rows} scale={_metrics.Name} lastSampleMs={_loop.LastSampleMs:0.00}");
+                Log.Write("tile texts: " + string.Join(" ; ", _tiles.Select(t => t.DebugText)));
+            }
+            catch (Exception ex) { Log.Write("screenshot failed: " + ex); }
+            Close();
+        }, TimeSpan.FromSeconds(delaySeconds));
+    }
+}

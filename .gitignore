@@ -1,0 +1,14 @@
+# .NET build output
+bin/
+obj/
+*.user
+*.suo
+.vs/
+.idea/
+*.swp
+
+# local tool state
+.claude/launch.json
+
+# publish output (scripts/publish.ps1)
+publish/

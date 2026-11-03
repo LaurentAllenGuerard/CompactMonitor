@@ -1,0 +1,5 @@
+# The platforms listed under the "Sponsor" button on the repository page.
+# Replace KOFI_NAME and PATREON_NAME with the real account names; the same names are in README.md and
+# src/CompactPerf/Links.cs.
+ko_fi: KOFI_NAME
+patreon: PATREON_NAME
