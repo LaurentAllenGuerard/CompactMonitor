@@ -410,7 +410,6 @@ public sealed class Tile : Control
         double margin = m.CardMargin;
         var card = new Rect(margin, margin, Math.Max(0, Bounds.Width - 2 * margin), Math.Max(0, Bounds.Height - 2 * margin));
         context.DrawRectangle(Palette.CardAt(_alert, _hover), _pinned ? Palette.PinPen : null, card, m.Radius, m.Radius);
-        var backing = _alert > 0 ? new ImmutableSolidColorBrush(Palette.CardColorAt(_alert, _hover), 0.78) : Palette.OverlayBacking;
 
         double x0 = card.X + m.PadH, x1 = card.Right - m.PadH;
         double lineTop = card.Y + m.PadV;
@@ -454,15 +453,14 @@ public sealed class Tile : Control
             var axis = _axisText.Get(Kind == TileKind.Net ? Fmt.Rate(_axisMax) : _axisMax.ToString("0") + "%", Palette.Regular, m.SubSize - 1, Palette.Ink3, m);
             double apad = OverlayPad(m), aLine = Math.Ceiling(m.SubSize * 1.2);
             var abox = new Rect(g.Right - axis.Width - 2 * apad, g.Y, axis.Width + 2 * apad, aLine + 2 * apad);
-            context.DrawRectangle(backing, null, abox, 3 * _k, 3 * _k);
             axis.Draw(context, new Point(abox.X + apad, abox.Y + apad + (aLine - axis.Height) / 2));
         }
         if (Kind != TileKind.Cpu && _sub.Length > 0)
         {
-            // the secondary values in the graph's top-left corner, on a translucent backing so the line never hides them
+            // the secondary values in the graph's top-left corner, straight over the graph: no backing, so the curve
+            // and the memory layers stay visible under them
             double pad = OverlayPad(m);
             var box = new Rect(g.X, g.Y, Math.Min(g.Width, l.SecW + 2 * pad), Math.Ceiling(m.SubSize * 1.2) + 2 * pad);
-            context.DrawRectangle(backing, null, box, 3 * _k, 3 * _k);
             var sub = _subText.Get(_sub, Palette.Regular, m.SubSize, _subBrush, m);
             DrawSecondary(context, box.X + pad, box.Y + pad + (Math.Ceiling(m.SubSize * 1.2) - sub.Height) / 2 + sub.Baseline, m);
         }

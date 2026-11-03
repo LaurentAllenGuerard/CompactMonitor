@@ -135,7 +135,7 @@ P0 and P1 are built and verified on this machine (`src/CompactPerf`, Avalonia 11
 - Third review: the bottom line is gone. Each card has one bold line at the number's size — the name, the
   main number and, for the CPU, the clock — and the graph takes the rest; the secondary values (used/total
   GB, media type, send rate with its dashed key, dedicated GPU memory and temperature) sit in the graph's
-  top-left corner on a translucent backing. Cards are 18 DIP shorter (window 117 DIP for one row at 1.00×,
+  top-left corner, straight over the graph with no backing. Cards are 18 DIP shorter (window 117 DIP for one row at 1.00×,
   44 without graphs). Then, on request, the main number moved to the right end of the line and the network
   axis maximum into the graph's top-right corner.
 - Fourth review (2026-10-27): a column of small toggles right of the cards (`Ui/IconToggle`, 20 DIP square at
@@ -354,7 +354,7 @@ Order and colors follow Task Manager: CPU, Memory, Disk 0, each network adapter,
 rounded **card** (4 DIP apart) with a single bold 16 px line — the name (and, for the CPU, the clock) on the
 left, the main number on the right — over the graph area (64 DIP, more when the window is taller); the other values (used/total GB,
 media type, send rate, dedicated GPU memory and temperature, 14 px regular) sit in the graph's top-left
-corner on a translucent backing, and follow the number in the line when the graphs are off. Padding is
+corner with no backing, and follow the number in the line when the graphs are off. Padding is
 6 DIP vertical and 10 DIP horizontal at 1.00×. The window is resizable from every edge and corner, and the
 content fits itself to the window:
 

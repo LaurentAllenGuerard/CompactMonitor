@@ -18,8 +18,6 @@ public static class Palette
 
     static IImmutableBrush[] Ramp(string from, string to) =>
         Enumerable.Range(0, 33).Select(i => (IImmutableBrush)new ImmutableSolidColorBrush(Lerp(Color.Parse(from), Color.Parse(to), i / 32.0))).ToArray();
-    /// <summary>Behind the secondary values that sit over a graph, so the line never hides them.</summary>
-    public static readonly IImmutableBrush OverlayBacking = new ImmutableSolidColorBrush(Color.Parse("#2a2a2a"), 0.78);
     /// <summary>The per-core graphs: a white line and wash over the heat-colored cell.</summary>
     public static readonly IImmutableBrush CoreInk = new ImmutableSolidColorBrush(Colors.White, 0.85);
     public static readonly IImmutableBrush CoreWash = new ImmutableSolidColorBrush(Colors.White, 0.18);
