@@ -191,6 +191,25 @@ P0 and P1 are built and verified on this machine (`src/CompactPerf`, Avalonia 11
   moving from the biggest app up to "Everything else", and the layers render at 1.26× and 0.51×; the tooltip
   itself was not opened (posted moves are followed by a leave). Also found: the network sampler's
   WLAN query costs 24–26 ms every ~4 s on this machine (it was 9 ms at P1).
+  Then the **hover readout** (2026-11-06): pointing at the memory, disk, network or GPU graph marks the sample
+  under the pointer (a hairline, a dot on each curve, hollow on the dashed one) and a tooltip (`Ui/GraphTip`)
+  reads it out: when it was taken ("Now", "12 s ago", from a timestamp per sample, so a pause or a changed speed
+  counts as it happened), then each curve's value after its key — in use GB and percent over memory's layer list
+  (which it replaces as the memory tooltip), active time, receive and send, utilization and dedicated memory. The
+  slot under the pointer stays put while the curves scroll under it, so each new sample updates the same tooltip
+  control's texts in place. Verified headlessly: real pointer input sets and clears the tip, the four readouts
+  and the markers render at 1.5×, a new sample under a resting pointer updates the same control; the headless
+  platform opens popups over the pointer, so opening the popup itself was left to the desktop path the memory
+  legend already used. On the live widget (the real cursor rested on the Wi-Fi graph from a probe script) the
+  tooltip opened within 0.6 s, owned by the widget and above it, and stayed through the 2-s topmost re-assert;
+  a click closed it (Avalonia's tooltip service clears tooltips on any button press) and pinned the card's details
+  row. Asked for next: a click on a graph **pins the readout** — a point on that sample (it moves a slot left at
+  every sample, like its data) and its popup for 5 s even when the pointer leaves, in a `Popup` of the card's own
+  since the tooltip service closes tooltips on clicks and on leaving; the hover readout steps aside meanwhile, one
+  pin at a time across the cards. The details row now pins from a card's title line (the CPU card anywhere).
+  Live: the pin popup stayed 5 s with the pointer away. A click 25 s after launch, left of the oldest sample, fell
+  through to the details row, so a click anywhere on a graph now belongs to the graph (nothing to pin there: nothing
+  happens).
 - Next: P6 macOS provider (§3.7); NetworkManager D-Bus client for Linux Wi-Fi facts.
 
 ---

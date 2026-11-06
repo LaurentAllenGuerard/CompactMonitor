@@ -1,9 +1,11 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using Avalonia.Media.TextFormatting;
+using Avalonia.Threading;
 using CompactPerf.Sampling;
 
 namespace CompactPerf.Ui;
@@ -16,7 +18,9 @@ public enum TileKind { Cpu, Memory, Disk, Net, Gpu }
 /// type, send rate, dedicated GPU memory and temperature) sit in the graph's top-left corner. The CPU graph
 /// is one small usage graph per logical processor on a cell colored from blue at 0 % to green at 100 %; the
 /// others are 60-second graphs, memory's area split into its biggest apps' layers (MemoryLayers). Every number
-/// reserves the width of its widest value, so a digit more or less never moves anything.
+/// reserves the width of its widest value, so a digit more or less never moves anything. Pointing at one of those
+/// graphs marks the sample under the pointer and reads it out in a tooltip (Readout), kept current as samples come;
+/// a click on one pins that sample's readout for a few seconds (PinReadout).
 /// </summary>
 public sealed class Tile : Control
 {
@@ -36,7 +40,7 @@ public sealed class Tile : Control
     int _coreCols, _coreRows;
 
     readonly IImmutableBrush _seriesBrush, _areaBrush;
-    IPen _linePen = null!, _dashPen = null!, _keyPen = null!, _keyDashPen = null!, _corePen = null!;
+    IPen _linePen = null!, _dashPen = null!, _keyPen = null!, _keyDashPen = null!, _corePen = null!, _ringPen = null!;
     double _k = 1; // stroke factor: square root of the scale, so lines thicken more slowly than the text grows
 
     string _label;
@@ -47,7 +51,19 @@ public sealed class Tile : Control
     float _axisMax;
     double _alert;                 // 0 below 80 % (or internet answering), 1 at 100 % (or internet down): the card's background blends to dark red; eased over samples
     readonly MemoryLayers? _layers; // memory: the biggest apps as layers under the curve
-    Rect _graphRect;                // as last drawn, for the hover tip
+    Rect _graphRect;                // as last drawn, for the hover readout
+    Point? _pointer;                // over the card: the readout follows the samples while the pointer rests
+    int? _hoverSlot;                // the graph slot the readout shows, marked on the graph; null off the graph
+    readonly GraphTip _tip = new();
+    double _gpuTotalGB;             // GPU: the dedicated total, to turn the dashed curve's percent back into GB
+    int? _pinSlot;                  // the sample a click pinned, a slot further left at every new sample; null when none
+    double _pinY;                   // where that click was, for memory's bold layer
+    Popup? _pinPopup;               // the pinned readout: a popup of its own, as the tooltip service closes tooltips on clicks
+    ToolTip? _pinBox;
+    GraphTip? _pinTip;
+    IDisposable? _pinTimer;
+    static Tile? s_readoutPinned;   // one pinned readout at a time
+    static readonly TimeSpan PinTime = TimeSpan.FromSeconds(5);
 
     readonly Dictionary<TileMetrics, Layout> _layouts = new();
     readonly CachedText _labelText = new(), _valueText = new(), _subText = new(), _sub2Text = new(), _axisText = new();
@@ -96,11 +112,8 @@ public sealed class Tile : Control
         _series = new Sparkline();
         if (kind is TileKind.Net or TileKind.Gpu) _series2 = new Sparkline();
         if (kind == TileKind.Net) _bars = 0;
-        if (kind == TileKind.Memory)
-        {
-            _layers = new MemoryLayers();
-            ToolTip.SetShowDelay(this, 150); // the layers' names: quick, some layers are thin
-        }
+        if (kind == TileKind.Memory) _layers = new MemoryLayers();
+        if (HasReadout) ToolTip.SetShowDelay(this, 150); // the readout: quick, the pointer is there to read it (and memory's layers are thin)
 
         var color = Palette.SeriesColor(kind);
         _seriesBrush = new ImmutableSolidColorBrush(color);
@@ -116,6 +129,7 @@ public sealed class Tile : Control
         _keyPen = new ImmutablePen(_seriesBrush, 2 * _k);
         _keyDashPen = new ImmutablePen(_seriesBrush, 2 * _k, new ImmutableDashStyle(new[] { 1.5, 1.5 }, 0));
         _corePen = new ImmutablePen(Palette.CoreInk, Math.Max(1, _k), null, PenLineCap.Round, PenLineJoin.Round);
+        _ringPen = new ImmutablePen(_seriesBrush, 1.25 * _k);
     }
 
     public TileMetrics Metrics
@@ -196,6 +210,7 @@ public sealed class Tile : Control
         if (sample is { } m)
         {
             _series.Push((float)m.Percent);
+            ShiftPin();
             _value = Fmt.Pct(m.Percent);
             _sub = $"{m.UsedGB:0.0}/{m.TotalGB:0.0} GB";
             SetWidestSub($"{m.TotalGB:0.0}/{m.TotalGB:0.0} GB");
@@ -214,6 +229,7 @@ public sealed class Tile : Control
             };
         }
         else { _value = "–"; _sub = ""; }
+        RefreshReadout();
         InvalidateVisual();
     }
 
@@ -223,6 +239,7 @@ public sealed class Tile : Control
         {
             SetLabel($"Disk {d.Index}" + (d.Letters.Length > 0 ? " · " + d.Letters : ""));
             _series.Push((float)d.ActivePercent);
+            ShiftPin();
             _value = Fmt.Pct(d.ActivePercent);
             _sub = d.Type ?? "–";
             if (d.Type is not null) SetWidestSub(d.Type);
@@ -237,6 +254,7 @@ public sealed class Tile : Control
             };
         }
         else { _value = "–"; _sub = ""; }
+        RefreshReadout();
         InvalidateVisual();
     }
 
@@ -254,6 +272,7 @@ public sealed class Tile : Control
             {
                 _series.Push((float)rx);
                 _series2!.Push((float)tx);
+                ShiftPin();
                 _axisMax = NiceMaxBps(Math.Max(rx, Math.Max(tx, Math.Max(_series.Peak(), _series2.Peak()))));
                 _series.Max = _axisMax; _series2.Max = _axisMax;
                 double scale = Math.Max(rx, tx) < 1e6 ? 1e3 : Math.Max(rx, tx) < 1e9 ? 1e6 : 1e9;
@@ -276,6 +295,7 @@ public sealed class Tile : Control
             Details = fields;
         }
         else { _value = "↓–"; _sub = "↑–"; }
+        RefreshReadout();
         InvalidateVisual();
     }
 
@@ -284,7 +304,7 @@ public sealed class Tile : Control
         if (sample is { } g)
         {
             SetLabel($"GPU {g.Index}");
-            if (g.Percent is { } p) _series.Push((float)p);
+            if (g.Percent is { } p) { _series.Push((float)p); ShiftPin(); }
             _value = Fmt.Pct(g.Percent);
             _valueBrush = Palette.Threshold(g.Percent, Palette.Ink1);
             SetAlert(g.Percent);
@@ -295,6 +315,7 @@ public sealed class Tile : Control
                 {
                     _sub = $"{used:0.0}/{total:0.0} GB";
                     _series2!.Push((float)Math.Clamp(used / total * 100, 0, 100));
+                    _gpuTotalGB = total;
                     SetWidestSub($"{total:0.0}/{total:0.0} GB");
                 }
                 else { _sub = $"{used:0.0} GB"; SetWidestSub("99.9 GB"); }
@@ -310,6 +331,7 @@ public sealed class Tile : Control
             Details = gpuFields;
         }
         else { _value = "–"; _sub = ""; _sub2 = ""; }
+        RefreshReadout();
         InvalidateVisual();
     }
 
@@ -447,6 +469,7 @@ public sealed class Tile : Control
         if (Kind == TileKind.Cpu && _cores is not null) { DrawCores(context, g, m); return; }
         _graphRect = g;
         DrawGraph(context, g, m);
+        if ((_pinSlot ?? _hoverSlot) is { } slot) DrawMarker(context, g, slot);
         if (Kind is TileKind.Net or TileKind.Memory && _series.Count > 0)
         {
             // the axis maximum in the graph's top-right corner
@@ -522,6 +545,17 @@ public sealed class Tile : Control
         _series2?.Draw(context, r, null, _dashPen, null, null);
     }
 
+    /// <summary>The sample the readout shows: a hairline across the graph and a dot on each curve, hollow on the dashed one.</summary>
+    void DrawMarker(DrawingContext context, Rect g, int slot)
+    {
+        double x = Math.Round(Sparkline.SlotX(g, slot)) + 0.5;
+        context.DrawLine(Palette.MarkerPen, new Point(x, g.Y), new Point(x, g.Bottom));
+        if (_series2?.IndexInSlot(slot) is { } j)
+            context.DrawEllipse(Palette.CardAt(_alert, _hover), _ringPen, _series2.PointAt(g, j), 2.2 * _k, 2.2 * _k);
+        if (_series.IndexInSlot(slot) is { } i)
+            context.DrawEllipse(_seriesBrush, Palette.CardRing, _series.PointAt(g, i), 2.6 * _k, 2.6 * _k);
+    }
+
     /// <summary>Five Wi-Fi signal bars after the name, 2 DIP wide on a 3 DIP pitch at scale 1, standing on the baseline.</summary>
     void DrawBars(DrawingContext context, double x, double bottom, double scale)
     {
@@ -545,16 +579,168 @@ public sealed class Tile : Control
     {
         base.OnPointerExited(e);
         _hover = false;
-        if (ToolTip.GetTip(this) is not null) ToolTip.SetTip(this, null);
+        _pointer = null;
+        UpdateHover();
         InvalidateVisual();
     }
 
-    /// <summary>Over the memory graph the tooltip lists every layer, the one under the pointer in bold; elsewhere there is none.</summary>
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        if (_layers is null) return;
-        var tip = _layers.Legend(_graphRect, _series.Max, e.GetPosition(this), _seriesBrush);
+        if (!HasReadout) return;
+        _pointer = e.GetPosition(this);
+        UpdateHover();
+    }
+
+    // ---- hover readout -----------------------------------------------------------------------
+
+    /// <summary>The cards with a 60-second graph; the CPU's per-core cells have none.</summary>
+    bool HasReadout => Kind != TileKind.Cpu;
+
+    /// <summary>
+    /// A new sample moved the curves under a resting pointer: the marker and the open tooltip follow, and a pinned
+    /// readout ages ("9 s ago") or goes when its sample left the graph.
+    /// </summary>
+    void RefreshReadout()
+    {
+        if (_pinSlot is not null) RefreshPin();
+        if (_pointer is not null) UpdateHover();
+    }
+
+    /// <summary>
+    /// Over the graph the tooltip reads out the sample under the pointer and the graph marks it; elsewhere, or while
+    /// a click's readout is pinned, there is neither. The tooltip control stays the same while its lines keep their
+    /// keys (GraphTip), so moving along a curve or a new sample only changes its texts.
+    /// </summary>
+    void UpdateHover()
+    {
+        var readout = _pointer is { } p && _pinSlot is null ? Readout(_graphRect, p) : null;
+        int? slot = readout?.Slot;
+        if (slot != _hoverSlot)
+        {
+            _hoverSlot = slot;
+            InvalidateVisual();
+        }
+        object? tip = readout is { } r ? _tip.Show(r.Header, r.Rows) : null;
         if (!ReferenceEquals(tip, ToolTip.GetTip(this))) ToolTip.SetTip(this, tip);
+    }
+
+    /// <summary>
+    /// The sample under the point of a graph drawn in that rect, for the tooltip: when it was taken ("Now" for the
+    /// newest), then each curve's value after its key — memory: the used memory, then every layer as MemoryLayers.Rows
+    /// lists them; disk: the active time; network: receive (solid) and send (dashed); GPU: utilization (solid) and
+    /// dedicated memory (dashed). Null off the graph or left of the oldest sample.
+    /// </summary>
+    internal (int Slot, string Header, List<GraphTip.Row> Rows)? Readout(Rect graph, Point p)
+    {
+        if (!HasReadout || graph.Width <= 0 || graph.Height <= 0 || !graph.Contains(p)) return null;
+        int slot = Sparkline.SlotAt(graph, p.X);
+        int? i = _series.IndexInSlot(slot), j = _series2?.IndexInSlot(slot);
+        if (i is null && j is null) return null;
+
+        var rows = new List<GraphTip.Row>(TopApps.Count + 2);
+        GraphTip.Row Solid(string text) => new(GraphTip.Key.Line, _seriesBrush, text);
+        GraphTip.Row Dashed(string text) => new(GraphTip.Key.Dashed, _seriesBrush, text);
+        switch (Kind)
+        {
+            case TileKind.Memory:
+                if (i is { } m) rows.Add(Solid($"In use · {Fmt.Gb(_series[m] / 100 * _layers!.TotalGB)} ({Fmt.Pct(_series[m])})"));
+                if (_layers!.Rows(graph, _series.Max, p) is { Count: > 1 } layers) // one row is the rest alone: no apps to tell apart
+                    foreach (var (rank, text, hovered) in layers)
+                        rows.Add(new GraphTip.Row(GraphTip.Key.Swatch, MemoryLayers.LayerBrush(rank), text, hovered, rank < 0 ? _seriesBrush : null));
+                break;
+            case TileKind.Disk:
+                if (i is { } d) rows.Add(Solid("Active time · " + Fmt.Pct(_series[d])));
+                break;
+            case TileKind.Net:
+                if (i is { } rx) rows.Add(Solid("Receive · " + Fmt.Rate(_series[rx])));
+                if (j is { } tx) rows.Add(Dashed("Send · " + Fmt.Rate(_series2![tx])));
+                break;
+            case TileKind.Gpu:
+                if (i is { } u) rows.Add(Solid("Utilization · " + Fmt.Pct(_series[u])));
+                if (j is { } v) rows.Add(Dashed($"Dedicated memory · {_series2![v] / 100 * _gpuTotalGB:0.0}/{_gpuTotalGB:0.0} GB"));
+                break;
+        }
+        var (series, k) = i is { } a ? (_series, a) : (_series2!, j!.Value);
+        return (slot, k == series.Count - 1 ? "Now" : Ago(series.AgeAt(k)), rows);
+    }
+
+    /// <summary>
+    /// A click at this point (card coordinates): on a graph sample, drops a point on it and pins its readout in a
+    /// popup for PinTime, even when the pointer moves away — the hover readout steps aside meanwhile, a click on
+    /// another sample moves the pin, and a pin on another card goes. On the graph left of the oldest sample (the
+    /// widget's first minute, a card that just appeared) nothing happens. False off a graph (the title line, the
+    /// CPU's cores): the click is the card's then.
+    /// </summary>
+    public bool PinReadout(Point p)
+    {
+        if (!HasReadout || !_graphRect.Contains(p)) return false;
+        if (Readout(_graphRect, p) is not { } readout) return true;
+        if (s_readoutPinned is { } other && other != this) other.UnpinReadout();
+        s_readoutPinned = this;
+        _pinSlot = readout.Slot;
+        _pinY = p.Y;
+        if (_pinPopup is null)
+        {
+            _pinTip = new GraphTip();
+            _pinBox = new ToolTip { Opacity = 1 }; // the hover tooltip's look; Fluent keeps a ToolTip at 0 until the tooltip service opens it
+            _pinPopup = new Popup
+            {
+                Child = _pinBox,
+                PlacementTarget = this,
+                Placement = PlacementMode.Pointer,
+                VerticalOffset = 20, // where the hover tooltip opens
+                IsLightDismissEnabled = false,
+                WindowManagerAddShadowHint = false,
+            };
+            LogicalChildren.Add(_pinPopup);
+        }
+        _pinBox!.Content = _pinTip!.Show(readout.Header, readout.Rows);
+        _pinPopup.IsOpen = false; // reopened at the pointer: a second click moves the popup with the pin
+        _pinPopup.IsOpen = true;
+        _pinTimer?.Dispose();
+        _pinTimer = DispatcherTimer.RunOnce(UnpinReadout, PinTime);
+        UpdateHover();
+        InvalidateVisual();
+        return true;
+    }
+
+    void UnpinReadout()
+    {
+        _pinTimer?.Dispose();
+        _pinTimer = null;
+        if (_pinPopup is not null) _pinPopup.IsOpen = false;
+        if (s_readoutPinned == this) s_readoutPinned = null;
+        if (_pinSlot is null) return;
+        _pinSlot = null;
+        UpdateHover(); // a pointer still on the graph gets its hover readout back
+        InvalidateVisual();
+    }
+
+    /// <summary>Every sample moves one slot left, the pinned one too (also while the graph is still filling up).</summary>
+    void ShiftPin()
+    {
+        if (_pinSlot is { } slot) _pinSlot = slot - 1;
+    }
+
+    /// <summary>The pinned sample's readout again: its age moved on; gone with its sample or with the graph.</summary>
+    void RefreshPin()
+    {
+        var g = _graphRect;
+        var p = new Point(Sparkline.SlotX(g, Math.Max(0, _pinSlot!.Value)), Math.Clamp(_pinY, g.Top, g.Bottom));
+        if (_pinSlot < 0 || Readout(g, p) is not { } readout) { UnpinReadout(); return; }
+        var panel = _pinTip!.Show(readout.Header, readout.Rows);
+        if (!ReferenceEquals(_pinBox!.Content, panel)) _pinBox.Content = panel;
+    }
+
+    /// <summary>"0.5 s ago", "12 s ago", "2 min 5 s ago", "1 h 3 min ago".</summary>
+    internal static string Ago(TimeSpan age)
+    {
+        double seconds = age.TotalSeconds;
+        if (seconds < 1) return seconds.ToString("0.0") + " s ago";
+        long s = (long)Math.Round(seconds, MidpointRounding.AwayFromZero);
+        if (s < 60) return s + " s ago";
+        if (s < 3600) return s % 60 == 0 ? $"{s / 60} min ago" : $"{s / 60} min {s % 60} s ago";
+        return $"{s / 3600} h {s / 60 % 60} min ago";
     }
 }

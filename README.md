@@ -35,9 +35,14 @@ right). The memory graph is layered: under its curve, the five apps with the mos
 Manager's Memory column; processes of the same name added up, refreshed every 5 s) are stacked from the bottom,
 biggest first, each as thick as its share of the physical memory, with the rest of the used memory above them,
 all in shades of the memory purple: the biggest app lightest, each smaller one a step darker, the rest darkest.
-Pointing at the graph lists every layer — "Everything else" and the five apps, top to bottom as stacked, each
-with a swatch of its color and its amount — the one under the pointer in bold. The graph zooms to the
-used memory (its top, e.g. 40 %, is printed top right), since single apps are thin on a 0–100 % scale. While a Wi-Fi adapter is connected the wired adapters (Ethernet, VPN, TAP) are not shown; the menu
+The graph zooms to the used memory (its top, e.g. 40 %, is printed top right), since single apps are thin on a
+0–100 % scale. Pointing at a graph (memory, disk, network, GPU) marks the sample under the pointer and reads it
+out in a tooltip: when it was taken ("Now", "12 s ago"), then each curve's value after its key — the used memory,
+the active time, receive and send, utilization and dedicated memory — and on the memory graph every layer
+("Everything else" and the five apps, top to bottom as stacked, each with a swatch of its color and its amount),
+the one under the pointer in bold. The readout follows each new sample while the pointer rests. A click on a graph
+pins the readout of that sample: a point stays on it and its popup stays open for 5 s, even when the pointer moves
+away (a click on another sample moves the pin). While a Wi-Fi adapter is connected the wired adapters (Ethernet, VPN, TAP) are not shown; the menu
 item "Hide wired adapters while Wi-Fi is connected" turns that off. The network card also turns dark red when
 the internet stops answering: every 5 s the widget opens a TCP connection to 1.1.1.1 on port 443 and closes it
 at once without sending anything (8.8.8.8 and Cloudflare's IPv6 address are tried only when that fails); one
@@ -53,7 +58,7 @@ windows; off, other windows can cover it, and a click on it brings it forward wi
 Resize it from any edge or corner: the content scales to the window, so a
 wider window means bigger text and graphs, a taller one means taller graphs, and a square or narrow one
 reflows into 2–3 rows or a column (the arrangement that lets the tiles be biggest is picked). Click a
-tile to pin its Task Manager detail fields under the grid, right-click for the menu (update speed, window
+tile's title line (the CPU tile anywhere) to pin its Task Manager detail fields under the grid, right-click for the menu (update speed, window
 size presets for 1 / 2 / 3 rows or 1 column at the current scale, reset to 100 %, opacity, snap to corner, always on top, click-through,
 hide behind full-screen apps, show virtual network adapters, hide wired adapters while Wi-Fi is connected,
 check the internet connection, show graphs row, start with Windows, unpin,
@@ -91,9 +96,10 @@ The same lines are appended to the log file, so the output is never lost.
 - `--no-sampling`: run the window without the sampler (measures the UI's idle cost).
 - `--no-ui-update`: sample but never touch the UI (measures the sampler's cost inside the app).
 - `--autostart on|off|status`: manage the start-at-login entry without the window.
-- `--selftest`: 63 checks of the pure logic (GPU counter grouping for several adapters, disk instance names,
+- `--selftest`: 68 checks of the pure logic (GPU counter grouping for several adapters, disk instance names,
   number formats, reflow and the best-fit scale, sparkline ring, settings round trip, the internet check's
-  failure count, the top-apps grouping, the memory layers' hit test and scale, the Linux fixture tree); exit
+  failure count, the top-apps grouping, the memory layers' hit test and scale, the graphs' hover readout, the
+  Linux fixture tree); exit
   code 0 when all pass.
 - `COMPACTPERF_FAULT=gpu` (or cpu, memory, disk, network, pdh) in the environment makes that sampler fail every
   tick, to see the dash and the once-a-minute log line; `COMPACTPERF_FAULT=internet` makes every internet check

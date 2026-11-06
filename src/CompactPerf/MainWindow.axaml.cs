@@ -771,7 +771,12 @@ public partial class MainWindow : Window
         if (_press is null) return;
         _press = null;
         if (_pressTile is { } tile)
-            SetPinned(_pinnedKey == tile.Key ? null : tile.Key);
+        {
+            // a click on a graph pins the readout of the sample there; elsewhere on the card (its title line, the
+            // CPU's cores) it pins the card's details row
+            if (!tile.PinReadout(e.GetPosition(tile)))
+                SetPinned(_pinnedKey == tile.Key ? null : tile.Key);
+        }
         else if (_pressToggle == _snapToggle)
             ToggleSnap();
         else if (_pressToggle == _onTopToggle)

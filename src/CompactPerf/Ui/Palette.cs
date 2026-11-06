@@ -33,6 +33,8 @@ public static class Palette
     public static readonly IPen GridPen = new ImmutablePen(Solid("#2c2c2a"), 1);
     public static readonly IPen BaselinePen = new ImmutablePen(Solid("#383835"), 1);
     public static readonly IPen CardRing = new ImmutablePen(Card, 1.5);
+    /// <summary>The hairline across a graph at the sample the hover readout shows.</summary>
+    public static readonly IPen MarkerPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#c3c2b7"), 0.45), 1);
 
     public static readonly FontFamily Font = new("Segoe UI Variable Text, Segoe UI, Inter, sans-serif");
     public static readonly Typeface Regular = new(Font, FontStyle.Normal, FontWeight.Normal);

@@ -135,12 +135,59 @@ internal static class SelfTest
             && Bold(5) == "A · 10.0 GB" && Bold(12) == "B · 5.0 GB" && Bold(20) == "Everything else · 15.0 GB" && Bold(40) is null);
         Check("memory layers: the scale tops out at the next 10 % with headroom", MemoryLayers.NiceMax(30.4f) == 40 && MemoryLayers.NiceMax(38.5f) == 50 && MemoryLayers.NiceMax(99) == 100);
 
+        try { ReadoutChecks(); }
+        catch (Exception ex) { Check("hover readout: " + ex.Message, false); }
+
         try { LinuxFixtureChecks(); }
         catch (Exception ex) { Check("linux fixtures: " + ex.Message, false); }
 
         Console.WriteLine($"{_passed} passed, {_failed} failed");
         Log.Write($"selftest: {_passed} passed, {_failed} failed");
         return _failed == 0 ? 0 : 1;
+    }
+
+    /// <summary>The hover readout over the graphs: which sample the pointer is on, when it was taken, and each card's lines.</summary>
+    static void ReadoutChecks()
+    {
+        var graph = new Rect(0, 0, 59, 103); // one DIP per slot: the newest sample at x = 59, inner height 100 inside the 1.5 inset
+        var partial = new Sparkline();
+        partial.Push(10); partial.Push(20); partial.Push(30);
+        Check("sparkline: the slot under x, a partial window right-aligned",
+            Sparkline.SlotAt(graph, 58.6) == 59 && Sparkline.SlotAt(graph, -5) == 0 && partial.IndexInSlot(59) == 2
+            && partial.IndexInSlot(57) == 0 && partial.IndexInSlot(56) is null && partial[partial.IndexInSlot(58)!.Value] == 20);
+        Check("readout: ages", Tile.Ago(TimeSpan.FromSeconds(0.5)) == "0.5 s ago" && Tile.Ago(TimeSpan.FromSeconds(11.97)) == "12 s ago"
+            && Tile.Ago(TimeSpan.FromSeconds(125)) == "2 min 5 s ago" && Tile.Ago(TimeSpan.FromSeconds(120)) == "2 min ago" && Tile.Ago(TimeSpan.FromMinutes(63)) == "1 h 3 min ago");
+
+        static string Text((int Slot, string Header, List<GraphTip.Row> Rows)? r) =>
+            r is { } x ? x.Header + " | " + string.Join(" | ", x.Rows.Select(row => row.Bold ? "*" + row.Text + "*" : row.Text)) : "null";
+
+        var net = new Tile(TileKind.Net, "net:Wi-Fi", "Wi-Fi");
+        net.SetNet(new NetSample("Wi-Fi", "Killer", true, 200_000, 1_000_000, NetFacts.Empty), 0);
+        net.SetNet(new NetSample("Wi-Fi", "Killer", true, 312_000, 1_240_000, NetFacts.Empty), 0);
+        var older = net.Readout(graph, new Point(58.2, 50));
+        Check("readout: network, the newest sample now, the one before, nothing left of the oldest or under the graph",
+            Text(net.Readout(graph, new Point(59, 50))) == "Now | Receive · 1.2 Mbps | Send · 312 Kbps"
+            && older is { } o && o.Slot == 58 && o.Header.EndsWith(" s ago") && Text(older).EndsWith(" | Receive · 1.0 Mbps | Send · 200 Kbps")
+            && net.Readout(graph, new Point(57, 50)) is null && net.Readout(graph, new Point(59, 104)) is null);
+
+        var mem = new Tile(TileKind.Memory, "mem", "Memory");
+        var apps = new[] { new AppMemory("A", 10), new AppMemory("B", 5) };
+        mem.SetMemory(new MemorySample(30, 100, 30, 70, 40, 120, apps));
+        mem.SetMemory(new MemorySample(30, 100, 30, 70, 40, 120, apps));
+        // the scale tops out at 40 %: 5 % is 12.5 DIP above the bottom, inside app A's layer
+        Check("readout: memory, the used memory over every layer, the one under the pointer in bold",
+            Text(mem.Readout(graph, new Point(59, 101.5 - 12.5))) == "Now | In use · 30.0 GB (30%) | Everything else · 15.0 GB | B · 5.0 GB | *A · 10.0 GB*");
+
+        var disk = new Tile(TileKind.Disk, "disk:0", "Disk 0");
+        disk.SetDisk(new DiskSample(0, "C:", "SSD (NVMe)", "Samsung", 34, 0, 0, 1e12));
+        var gpu = new Tile(TileKind.Gpu, "gpu:0", "GPU 0");
+        gpu.SetGpu(new GpuSample(0, "NVIDIA", 34, 60, 3.2, "Discrete", 8));
+        var cpu = new Tile(TileKind.Cpu, "cpu", "CPU");
+        cpu.SetCpu(new CpuSample(50, 4, 3, 2, TimeSpan.Zero));
+        Check("readout: disk active time; GPU utilization and dedicated memory; none on the CPU's cores",
+            Text(disk.Readout(graph, new Point(59, 50))) == "Now | Active time · 34%"
+            && Text(gpu.Readout(graph, new Point(59, 50))) == "Now | Utilization · 34% | Dedicated memory · 3.2/8.0 GB"
+            && cpu.Readout(graph, new Point(59, 50)) is null);
     }
 
     /// <summary>

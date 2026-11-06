@@ -1,6 +1,4 @@
 using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using CompactPerf.Sampling;
@@ -24,8 +22,6 @@ public sealed class MemoryLayers
     readonly float[] _used = new float[Capacity];                                    // percent of the physical memory
     readonly IReadOnlyList<AppMemory>?[] _apps = new IReadOnlyList<AppMemory>?[Capacity]; // the same list for the 5 s it lasts
     int _head, _count;
-    Control? _legend;                                       // the tooltip as last built, for the rows it shows
-    List<(int Rank, string Text, bool Hovered)>? _legendRows;
 
     public double TotalGB { get; set; }
 
@@ -99,8 +95,8 @@ public sealed class MemoryLayers
     /// <summary>The apps sample i has layers for.</summary>
     int Apps(int i) => Math.Min(TopApps.Count, _apps[Slot(i)]?.Count ?? 0);
 
-    /// <summary>An app layer's shade by rank: the biggest the lightest, a step darker per rank.</summary>
-    static IBrush LayerBrush(int rank) => Palette.MemoryShades[TopApps.Count - Math.Clamp(rank, 0, TopApps.Count - 1)];
+    /// <summary>A layer's shade by rank: the rest (-1) the darkest, the biggest app (0) the lightest, a step darker per rank.</summary>
+    internal static IBrush LayerBrush(int rank) => rank < 0 ? Palette.MemoryShades[0] : Palette.MemoryShades[TopApps.Count - Math.Clamp(rank, 0, TopApps.Count - 1)];
 
     /// <summary>
     /// The sample under the point and its layer there: the app's rank from 0, the number of apps for the rest of the
@@ -108,11 +104,9 @@ public sealed class MemoryLayers
     /// </summary>
     (int Sample, int Layer)? Hit(Rect rect, float max, Point p)
     {
-        if (_count == 0 || max <= 0 || !rect.Contains(p)) return null;
+        if (max <= 0 || rect.Width <= 0 || !rect.Contains(p)) return null;
+        if (Sparkline.IndexInSlot(Sparkline.SlotAt(rect, p.X), _count) is not { } i) return null;
         double innerH = rect.Height - 2 * Pad, bottom = rect.Bottom - Pad;
-        int i = (int)Math.Round((p.X - rect.X) * (Capacity - 1) / rect.Width) - (Capacity - _count);
-        if (i < 0) return null;
-        i = Math.Min(i, _count - 1);
         float value = (float)((bottom - p.Y) / innerH * max);
         if (value > _used[Slot(i)]) return (i, -1);
         int n = Apps(i);
@@ -123,7 +117,8 @@ public sealed class MemoryLayers
 
     /// <summary>
     /// Every layer of the sample under the point, top to bottom as stacked: the rest (rank -1), then the apps from the
-    /// smallest to the biggest, each "name · amount", the one under the pointer flagged; null off the graph.
+    /// smallest to the biggest, each "name · amount", the one under the pointer flagged; null off the graph. The
+    /// card's tooltip (Tile.Readout) lists them under the used memory, each with a swatch of its LayerBrush.
     /// </summary>
     internal List<(int Rank, string Text, bool Hovered)>? Rows(Rect rect, float max, Point p)
     {
@@ -134,39 +129,6 @@ public sealed class MemoryLayers
         var rows = new List<(int, string, bool)>(n + 1) { (-1, Line("Everything else", restGB), hit.Layer == n) };
         for (int rank = n - 1; rank >= 0; rank--) rows.Add((rank, Line(apps![rank].Name, apps[rank].GB), hit.Layer == rank));
         return rows;
-    }
-
-    /// <summary>
-    /// The tooltip over the graph: Rows as lines with a swatch of their layer's color, the line under the pointer in
-    /// bold. The same control while the rows stay the same, so moving the pointer does not rebuild it.
-    /// </summary>
-    /// <param name="restEdge">The edge of the rest's swatch, the curve's color: its dark shade alone is lost on the tooltip.</param>
-    public Control? Legend(Rect rect, float max, Point p, IBrush restEdge)
-    {
-        var rows = Rows(rect, max, p);
-        if (rows is null) return null;
-        if (_legend is not null && _legendRows is not null && rows.SequenceEqual(_legendRows)) return _legend;
-        var panel = new StackPanel { Spacing = 3 };
-        foreach (var (rank, text, hovered) in rows)
-        {
-            panel.Children.Add(new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 6,
-                Children =
-                {
-                    new Border
-                    {
-                        Width = 10, Height = 10, CornerRadius = new CornerRadius(2), VerticalAlignment = VerticalAlignment.Center,
-                        Background = rank < 0 ? Palette.MemoryShades[0] : LayerBrush(rank),
-                        BorderBrush = rank < 0 ? restEdge : null, BorderThickness = new Thickness(rank < 0 ? 1 : 0),
-                    },
-                    new TextBlock { Text = text, FontWeight = hovered ? FontWeight.Bold : FontWeight.Normal },
-                },
-            });
-        }
-        _legendRows = rows;
-        return _legend = panel;
     }
 
     static string Line(string name, double gb) => name + " · " + (gb >= 1 ? gb.ToString("0.0") + " GB" : (gb * 1024).ToString("0") + " MB");
