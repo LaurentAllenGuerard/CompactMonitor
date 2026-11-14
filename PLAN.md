@@ -210,6 +210,25 @@ P0 and P1 are built and verified on this machine (`src/CompactPerf`, Avalonia 11
   Live: the pin popup stayed 5 s with the pointer away. A click 25 s after launch, left of the oldest sample, fell
   through to the details row, so a click anywhere on a graph now belongs to the graph (nothing to pin there: nothing
   happens).
+- Lost after a monitor change (2026-11-14): with the widget on the external monitor and that monitor turned off,
+  Windows moved the window to the laptop screen, the widget snapped to that screen's corner and **saved it as its
+  position**, so it never went back when the monitor returned — and there it hid behind the full-screen game (or
+  sat under it with always-on-top off), with no taskbar button to find it by; the log shows the app being
+  started again, in vain, before each kill. Now the saved position is the widget's *place*, and only the user
+  changes it: a drop (`WM_EXITSIZEMOVE` after a move, not after a resize) or turning snapping on. Every placement
+  (the debounce, the 2-s keep tick, also while hidden behind a full-screen app) goes to that place; while its
+  screen is off or unplugged (`Screens.ScreenFromPoint(saved)` is null) the widget waits in the same corner of
+  the screen Windows moved it to (snapping off: just inside it) without saving, and returns when the screen
+  does, raised once on each change of screen. A move that is not a drag is the system's and is undone (snapping
+  off, one inside the place's screen is kept, as before). A minimized widget restores itself (Windows can
+  minimize the windows of an unplugged monitor; the stub was unreachable). And a second launch without arguments
+  posts a registered message to the running widget's windows (a `HWND_BROADCAST` does not reach an owned
+  window), which shows itself at its place, in front. Verified on a test instance with a new test hook
+  (`WM_APP + 2`: the place's screen counts as unplugged) and moves from outside: away on the laptop screen at
+  588,8 with the saved 2508,-2152 untouched, back by the keep tick alone and by a display change, both while
+  hidden; snapping off returns to the exact spot; drops are adopted and saved; a minimize is undone within 2 s;
+  a second launch lifts the widget from z-order 19 of 21 to the top of the normal windows, a run with arguments
+  does not. Not tested: a real monitor going off and on.
 - Next: P6 macOS provider (§3.7); NetworkManager D-Bus client for Linux Wi-Fi facts.
 
 ---
@@ -606,7 +625,9 @@ Common (Avalonia):
   `WM_EXITSIZEMOVE`: the timers keep firing inside the modal move/size loop, and a pause mid-drag must not
   pull the window. A toggle right of the cards (and the menu item, setting `SnapToCorner`) turns snapping
   off: the window then stays where it is dropped and is only moved back inside its screen's work area when
-  it leaves it. The toggles fold into a slim bar (the layout reserves 8 DIP for it) and unfold over the
+  it leaves it. The saved position is the window's place and only a drop or the snap toggle changes it:
+  while that place's screen is off or unplugged the window waits on another screen, unsaved, and goes back
+  when the screen returns. The toggles fold into a slim bar (the layout reserves 8 DIP for it) and unfold over the
   cards' edge while the pointer is on it, so the cards never move or rescale.
 - Pause sampling while the session is locked or the machine sleeps; recreate OS handles (PDH query,
   NVML, D-Bus connection) on resume.
@@ -616,8 +637,8 @@ Common (Avalonia):
 - Tray icon (`TrayIcon` + `NativeMenu`, created only for real runs): left click shows/hides the widget,
   menu: click-through, system monitor, exit. Hidden from the tray means hidden until shown from there again
   (the full-screen logic and the corner snap stand down meanwhile).
-- Single instance via a named mutex (Windows) or a lock file (Unix); a second launch brings the first
-  to the corner.
+- Single instance via a named mutex; on Windows a second launch (without arguments) makes the first show
+  itself at its place, in front of the other windows.
 
 Per platform:
 

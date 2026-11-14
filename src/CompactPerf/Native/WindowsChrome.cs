@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Avalonia.Controls;
@@ -37,6 +38,7 @@ internal static class WindowsChrome
     public const uint WM_ENTERSIZEMOVE = 0x0231;
     public const uint WM_EXITSIZEMOVE = 0x0232;
     public const uint WM_APP_FORCE_FULLSCREEN = 0x8000 + 1; // WM_APP + 1, test hook only
+    public const uint WM_APP_FORCE_HOME_SCREEN_OFF = 0x8000 + 2; // test hook only: the saved place's screen counts as unplugged
     public const int PBT_APMSUSPEND = 0x0004;
     public const int PBT_APMRESUMESUSPEND = 0x0007;
     public const int PBT_APMRESUMEAUTOMATIC = 0x0012;
@@ -44,6 +46,10 @@ internal static class WindowsChrome
     public const int WTS_SESSION_UNLOCK = 0x8;
 
     const uint MOD_ALT = 0x0001, MOD_CONTROL = 0x0002, MOD_SHIFT = 0x0004, MOD_NOREPEAT = 0x4000;
+    const int SW_SHOWNOACTIVATE = 4;
+
+    /// <summary>Posted by a second launch to the running widget, which answers by showing itself. 0 when unavailable.</summary>
+    static readonly uint ShowYourselfMessage = OperatingSystem.IsWindows() ? RegisterWindowMessageW("CompactPerf.ShowYourself") : 0;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT { public int Left, Top, Right, Bottom; }
@@ -63,6 +69,13 @@ internal static class WindowsChrome
     [DllImport("user32.dll", ExactSpelling = true)] static extern nint MonitorFromWindow(nint hwnd, uint flags);
     [DllImport("user32.dll", ExactSpelling = true)] static extern bool GetMonitorInfoW(nint monitor, ref MONITORINFO info);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] static extern int GetClassNameW(nint hwnd, StringBuilder name, int maxCount);
+    [DllImport("user32.dll", ExactSpelling = true)] static extern bool IsIconic(nint hwnd);
+    [DllImport("user32.dll", ExactSpelling = true)] static extern bool ShowWindow(nint hwnd, int command);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] static extern uint RegisterWindowMessageW(string name);
+    [DllImport("user32.dll", ExactSpelling = true)] static extern bool PostMessageW(nint hwnd, uint msg, nint wParam, nint lParam);
+    [DllImport("user32.dll", ExactSpelling = true)] static extern bool EnumWindows(EnumWindowsProc callback, nint lParam);
+    [DllImport("user32.dll", ExactSpelling = true)] static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
+    delegate bool EnumWindowsProc(nint hwnd, nint lParam);
     [DllImport("dwmapi.dll", ExactSpelling = true)] static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
     [DllImport("wtsapi32.dll", ExactSpelling = true)] static extern bool WTSRegisterSessionNotification(nint hwnd, uint flags);
     [DllImport("wtsapi32.dll", ExactSpelling = true)] static extern bool WTSUnRegisterSessionNotification(nint hwnd);
@@ -112,6 +125,47 @@ internal static class WindowsChrome
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
         if (!window.Topmost) SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
     }
+
+    /// <summary>
+    /// Brings a minimized window back without activating it. The widget has no taskbar button and no Alt-Tab entry,
+    /// so once something minimizes it (Windows does that to the windows of a monitor that is unplugged, when set to)
+    /// nothing but the widget itself can bring it back. True when it was minimized.
+    /// </summary>
+    public static bool RestoreIfMinimized(Window window)
+    {
+        nint hwnd = Handle(window);
+        if (hwnd == 0 || !IsIconic(hwnd)) return false;
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        return true;
+    }
+
+    /// <summary>
+    /// A second launch: asks the widget that is already running to show itself (it may be hidden, covered or lost).
+    /// The message is posted to each top-level window of the other processes of this name in the session: a
+    /// broadcast (HWND_BROADCAST) does not reach the widget's window, which is an owned one (no taskbar button).
+    /// </summary>
+    public static bool AskRunningInstanceToShow()
+    {
+        if (!OperatingSystem.IsWindows() || ShowYourselfMessage == 0) return false;
+        using var self = Process.GetCurrentProcess();
+        var others = new HashSet<uint>();
+        foreach (var process in Process.GetProcessesByName(self.ProcessName))
+        {
+            using (process)
+                if (process.Id != self.Id && process.SessionId == self.SessionId) others.Add((uint)process.Id);
+        }
+        int posted = 0;
+        EnumWindows((hwnd, _) =>
+        {
+            GetWindowThreadProcessId(hwnd, out uint processId);
+            if (others.Contains(processId) && PostMessageW(hwnd, ShowYourselfMessage, 0, 0)) posted++;
+            return true;
+        }, 0);
+        return posted > 0;
+    }
+
+    /// <summary>True for the message a second launch posts.</summary>
+    public static bool IsShowYourself(uint msg) => msg != 0 && msg == ShowYourselfMessage;
 
     /// <summary>
     /// Constant-alpha opacity and click-through through the layered-window flags. The window is layered only while

@@ -53,7 +53,9 @@ toggles folded away: point at it and it unfolds over the cards' edge, and it fol
 leaves. Drag the widget anywhere: it snaps to the nearest corner while the snap toggle (also "Snap to corner"
 in the menu) is on — its icon shows the widget tucked into that corner — and stays where you drop it while
 the toggle is off (it is only moved back inside the screen if it leaves it), so it can be parked off a
-maximized window's close button. The pin toggle (also "Always on top" in the menu) keeps the widget above other
+maximized window's close button. When the monitor it sits on is turned off or unplugged, it waits in the same
+corner of another screen and goes back as soon as that monitor returns. Starting the app again while it is
+running brings the widget to its place, in front of the other windows. The pin toggle (also "Always on top" in the menu) keeps the widget above other
 windows; off, other windows can cover it, and a click on it brings it forward without taking the focus.
 Resize it from any edge or corner: the content scales to the window, so a
 wider window means bigger text and graphs, a taller one means taller graphs, and a square or narrow one

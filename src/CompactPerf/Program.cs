@@ -28,7 +28,10 @@ static class Program
         _singleInstance = new Mutex(true, "CompactPerf-" + Environment.UserName, out bool createdNew);
         if (!createdNew)
         {
-            Log.Write("another instance is already running; exiting");
+            // started again by hand: most likely the widget is nowhere to be seen, so the running one shows itself
+            // (runs with arguments are test runs and leave it alone)
+            bool asked = args.Length == 0 && Native.WindowsChrome.AskRunningInstanceToShow();
+            Log.Write(asked ? "another instance is already running: asked it to show itself; exiting" : "another instance is already running; exiting");
             return 0;
         }
 

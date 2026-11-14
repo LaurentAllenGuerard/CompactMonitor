@@ -28,8 +28,8 @@ public partial class MainWindow : Window
     readonly Settings _settings;
     readonly IMetricsProvider _provider;
     readonly SamplerLoop _loop;
-    readonly DispatcherTimer _geometryTimer;   // debounce after a move or resize: snap to a corner (or stay on screen), save
-    readonly DispatcherTimer _keepTimer;       // every 2 s: stay topmost, stay in the corner (or on screen), hide behind full-screen apps
+    readonly DispatcherTimer _geometryTimer;   // debounce after a move, a resize or a display change: place the window, save
+    readonly DispatcherTimer _keepTimer;       // every 2 s: stay topmost, stay at its place, hide behind full-screen apps
     readonly List<Tile> _tiles = new();
     readonly bool _ephemeral;                  // --screenshot / --size runs never save settings
     bool _naturalStart;                        // opened at the natural size (nothing saved or given): may widen for the devices found
@@ -46,6 +46,10 @@ public partial class MainWindow : Window
     readonly IconToggle _onTopToggle = new() { Icon = ToggleIcon.OnTop };
     IconToggle? _pressToggle;
     bool _dragging;                            // inside Windows' modal move/size loop: placement waits for the drop
+    bool _resizing;                            // the drag that was started is a resize from an edge, not a move
+    bool _dropped;                             // the user moved the window: where it is now becomes its saved place
+    bool _away;                                // the saved place's screen is off or unplugged: the window waits on another one
+    bool _forcedHomeScreenOff;                 // test hook: the saved place's screen counts as unplugged
     bool _clickThrough;
     bool _hiddenForFullScreen;
     bool _hiddenByUser;                        // hidden from the tray icon: stays hidden until shown from there again
@@ -87,12 +91,19 @@ public partial class MainWindow : Window
         _loop.SnapshotReady += OnSnapshot;
 
         _geometryTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
-        _geometryTimer.Tick += (_, _) => { _geometryTimer.Stop(); if (!_dragging) { Place(); SaveGeometry(); } };
+        _geometryTimer.Tick += (_, _) => { _geometryTimer.Stop(); if (!_dragging) Settle(); };
         _keepTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         _keepTimer.Tick += (_, _) => OnKeepTick();
 
         Opened += OnOpened;
-        PositionChanged += (_, _) => { if (!_applyingPosition && IsLoaded && IsVisible) RestartGeometryTimer(); };
+        PositionChanged += (_, _) =>
+        {
+            if (_applyingPosition || !IsLoaded || !IsVisible) return;
+            // Windows reports the user's drags (WM_EXITSIZEMOVE), so any other move there is the system's, e.g. off a
+            // monitor that was unplugged; without those messages every move counts as the user's
+            if (!_hooked) _dropped = true;
+            RestartGeometryTimer();
+        };
         SizeChanged += (_, _) => { if (IsLoaded) { UpdateScale(); RestartGeometryTimer(); } };
         ScalingChanged += (_, _) => RestartGeometryTimer();
         Closed += OnClosed;
@@ -112,7 +123,7 @@ public partial class MainWindow : Window
     public bool IsEphemeral => _ephemeral;
     public bool IsClickThrough => _clickThrough;
 
-    /// <summary>Tray icon: hide the widget (sampling pauses) or bring it back to its corner.</summary>
+    /// <summary>Tray icon: hide the widget (sampling pauses) or bring it back to its place.</summary>
     public void ToggleVisibility()
     {
         if (IsVisible)
@@ -126,6 +137,7 @@ public partial class MainWindow : Window
         {
             _hiddenByUser = false;
             _hiddenForFullScreen = false;
+            Place(); // the screens may have changed while it was hidden
             Show();
             if (OperatingSystem.IsWindows()) WindowsChrome.BringToFront(this); // asked for: in front even when not on top
             if (!_pausedForSession) _loop.Resume();
@@ -190,6 +202,12 @@ public partial class MainWindow : Window
 
     void HandleMessage(uint msg, nint wParam, ref bool handled)
     {
+        if (WindowsChrome.IsShowYourself(msg))
+        {
+            Reveal();
+            handled = true;
+            return;
+        }
         switch (msg)
         {
             case WindowsChrome.WM_HOTKEY when (int)wParam == HotkeyId:
@@ -207,8 +225,8 @@ public partial class MainWindow : Window
                 if ((int)wParam == WindowsChrome.PBT_APMSUSPEND) OnSuspend();
                 else if ((int)wParam is WindowsChrome.PBT_APMRESUMEAUTOMATIC or WindowsChrome.PBT_APMRESUMESUSPEND) OnResume();
                 break;
-            case WindowsChrome.WM_DISPLAYCHANGE:
-                Log.Write("display changed");
+            case WindowsChrome.WM_DISPLAYCHANGE: // a monitor came, went or changed: the window may have been moved off its own
+                Dispatcher.UIThread.Post(() => Log.Write($"display changed: {DescribeScreens()}")); // once Avalonia has re-read them
                 RestartGeometryTimer();
                 break;
             case WindowsChrome.WM_ENTERSIZEMOVE: // a drag started: the timers keep firing inside Windows' modal loop
@@ -216,6 +234,8 @@ public partial class MainWindow : Window
                 break;
             case WindowsChrome.WM_EXITSIZEMOVE:
                 _dragging = false;
+                _dropped = !_resizing; // a move: where it was dropped becomes its place; a resize leaves its place alone
+                _resizing = false;
                 RestartGeometryTimer(); // snap or keep on screen once, at the drop
                 break;
             case WindowsChrome.WM_APP_FORCE_FULLSCREEN: // test hook: wParam 1 pretends a full-screen app is in front, 0 clears it
@@ -224,8 +244,25 @@ public partial class MainWindow : Window
                 CheckFullScreen();
                 handled = true;
                 break;
+            case WindowsChrome.WM_APP_FORCE_HOME_SCREEN_OFF: // test hook: wParam 1 pretends the saved place's screen is unplugged, 0 clears it
+                _forcedHomeScreenOff = (int)wParam != 0;
+                Log.Write($"test hook: forced home screen off = {_forcedHomeScreenOff}");
+                handled = true;
+                break;
         }
     }
+
+    /// <summary>A second launch found this one running: the user is looking for the widget, so it goes to its place, in front.</summary>
+    void Reveal()
+    {
+        Log.Write($"a second launch asked for the widget: visible={IsVisible} hiddenFromTray={_hiddenByUser} hiddenForFullScreen={_hiddenForFullScreen} position={Position}");
+        if (_hiddenByUser) { ToggleVisibility(); return; } // shows it at its place, in front
+        if (!_dragging && !_geometryTimer.IsEnabled) Place();
+        WindowsChrome.BringToFront(this);
+    }
+
+    string DescribeScreens() =>
+        string.Join("; ", Screens.All.Select(s => $"{s.Bounds.X},{s.Bounds.Y} {s.Bounds.Width}x{s.Bounds.Height}{(s.IsPrimary ? " primary" : "")}"));
 
     bool _forcedFullScreen;
 
@@ -267,10 +304,13 @@ public partial class MainWindow : Window
         try
         {
             if (_hiddenByUser) return;
+            // before the full-screen check, and also while hidden behind a full-screen app: a widget that waits on
+            // another screen goes back as soon as its own is connected again, and shows there. Not while a drop is
+            // about to be placed: that placement must see the window where the user left it.
+            if (!_dragging && !_geometryTimer.IsEnabled) Place();
             CheckFullScreen();
             if (_hiddenForFullScreen) return;
             WindowsChrome.ReassertTopmost(this);
-            if (!_dragging) Place();
         }
         catch (Exception ex) { Log.Write("keep-alive tick failed: " + ex); }
     }
@@ -592,16 +632,18 @@ public partial class MainWindow : Window
 
     void ApplyInitialPosition()
     {
-        if (!_ephemeral && _settings.X is { } x && _settings.Y is { } y && Screens.ScreenFromPoint(new PixelPoint(x, y)) is not null)
+        if (SavedPlace is { } saved && HomeScreen() is not null)
         {
-            SetPosition(new PixelPoint(x, y));
-            Place(); // when snapping, the saved position decides the corner
+            SetPosition(saved);
+            Place(adopt: true); // when snapping, the saved position decides the corner
         }
         else
         {
-            // First start: the top-right corner of the largest screen (the 4K monitor when there is one).
+            // First start, or the saved place's screen is off: the saved corner (top-right at first) of the largest
+            // screen (the 4K monitor when there is one). In the second case the saved place is kept for its return.
             var largest = Screens.All.OrderByDescending(s => (long)s.Bounds.Width * s.Bounds.Height).FirstOrDefault() ?? Screens.Primary;
             PlaceAtCorner(Math.Clamp(_settings.Corner, 0, 3), largest);
+            Place();
         }
     }
 
@@ -609,7 +651,7 @@ public partial class MainWindow : Window
     void ToggleSnap()
     {
         _settings.SnapToCorner = !_settings.SnapToCorner;
-        if (_settings.SnapToCorner) SnapToCorner();
+        if (_settings.SnapToCorner) Place(adopt: true);
         UpdateSnapToggle();
         SaveGeometry();
         Log.Write($"snap to corner {(_settings.SnapToCorner ? "on" : "off")}: position={Position}");
@@ -624,35 +666,65 @@ public partial class MainWindow : Window
             : "Snap to corner: off. The widget stays where you drop it.");
     }
 
-    /// <summary>Snapping on: to the nearest corner. Off: where it is, back inside its screen's work area if it left it.</summary>
-    void Place()
-    {
-        if (_settings.SnapToCorner) SnapToCorner();
-        else KeepOnScreen();
-    }
+    /// <summary>The saved position: the window's place, which only the user changes (a drop, the snap toggle).</summary>
+    PixelPoint? SavedPlace => !_ephemeral && _settings.X is { } x && _settings.Y is { } y ? new PixelPoint(x, y) : null;
 
-    /// <summary>Moves the window to the nearest corner of the screen it is on and remembers that corner.</summary>
-    void SnapToCorner()
+    /// <summary>The screen the saved place is on; null while that screen is off or unplugged, or nothing is saved yet.</summary>
+    Screen? HomeScreen() => SavedPlace is { } saved && !_forcedHomeScreenOff ? Screens.ScreenFromPoint(saved) : null;
+
+    /// <summary>The geometry settled (a drop, a resize, a display change, an unlock): place the window, then save.</summary>
+    void Settle()
     {
-        var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
-        if (screen is null) return;
-        var area = screen.WorkingArea;
-        var (w, h) = PixelSizeOn(screen);
-        int cx = Position.X + w / 2, cy = Position.Y + h / 2;
-        bool right = cx >= area.X + area.Width / 2, bottom = cy >= area.Y + area.Height / 2;
-        _settings.Corner = (right ? 1 : 0) + (bottom ? 2 : 0);
-        _snapToggle.Corner = _settings.Corner;
-        PlaceAtCorner(_settings.Corner, screen);
+        bool dropped = _dropped;
+        _dropped = false;
+        Place(adopt: dropped);
+        SaveGeometry();
     }
 
     /// <summary>
-    /// Moves the window only as far as it takes to lie inside the work area of the screen it is mostly on (the primary
-    /// one when it is on none, e.g. after a monitor was unplugged); a window already inside stays where it is.
+    /// Puts the window where it belongs. Adopting (the user dropped it, or turned snapping on): where it is now, at
+    /// the nearest corner when snapping, and that becomes its saved place. Otherwise its saved place — and while that
+    /// place's screen is off or unplugged, the same corner of the screen Windows moved the window to (snapping off:
+    /// just inside that screen), with the saved place left alone, so the window goes back when its screen does.
     /// </summary>
-    void KeepOnScreen()
+    void Place(bool adopt = false)
     {
-        var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+        if (IsVisible && WindowsChrome.RestoreIfMinimized(this)) Log.Write("was minimized: restored");
+        var current = Screens.ScreenFromWindow(this);
+        var home = adopt ? null : HomeScreen();
+        var screen = home ?? current ?? Screens.Primary;
         if (screen is null) return;
+        if (_settings.SnapToCorner)
+        {
+            if (adopt)
+            {
+                var area = screen.WorkingArea;
+                var (w, h) = PixelSizeOn(screen);
+                int cx = Position.X + w / 2, cy = Position.Y + h / 2;
+                bool right = cx >= area.X + area.Width / 2, bottom = cy >= area.Y + area.Height / 2;
+                _settings.Corner = (right ? 1 : 0) + (bottom ? 2 : 0);
+                _snapToggle.Corner = _settings.Corner;
+            }
+            PlaceAtCorner(_settings.Corner, screen);
+        }
+        else
+        {
+            if (home is not null && home.Bounds != current?.Bounds && SavedPlace is { } saved) SetPosition(saved); // back from another screen
+            KeepOnScreen(screen);
+        }
+
+        bool away = !adopt && home is null && SavedPlace is not null;
+        if (away == _away) return;
+        _away = away;
+        Log.Write(away ? $"the saved place {SavedPlace} is on no connected screen: waiting at {Position} until its screen is back"
+            : adopt ? $"new saved place: {Position}"
+            : $"the saved place's screen is back: returned to {Position}");
+        WindowsChrome.BringToFront(this); // it changed screens: not left under the windows that are there
+    }
+
+    /// <summary>Moves the window only as far as it takes to lie inside the screen's work area; a window already inside stays where it is.</summary>
+    void KeepOnScreen(Screen screen)
+    {
         var area = screen.WorkingArea;
         var (w, h) = PixelSizeOn(screen);
         var target = new PixelPoint(Math.Clamp(Position.X, area.X, Math.Max(area.X, area.Right - w)),
@@ -695,8 +767,12 @@ public partial class MainWindow : Window
         if (_ephemeral || _hiddenForFullScreen || _hiddenByUser) return;
         _settings.Width = Width - TogglesWidth;    // the tiles' own width: the toggle column adds itself back
         _settings.Height = Height - DetailsHeight; // the tiles' own height: the row adds itself back when it shows
-        _settings.X = Position.X;
-        _settings.Y = Position.Y;
+        if (!_away)
+        {
+            // waiting on another screen, the saved place stays: the window goes back to it when its screen returns
+            _settings.X = Position.X;
+            _settings.Y = Position.Y;
+        }
         _settings.Save();
     }
 
@@ -739,6 +815,7 @@ public partial class MainWindow : Window
         var p = point.Position;
         if (EdgeAt(p) is { } edge)
         {
+            _resizing = true;
             BeginResizeDrag(edge, e);
             return;
         }
@@ -762,6 +839,7 @@ public partial class MainWindow : Window
             _press = null;
             _pressTile = null;
             _pressToggle = null;
+            _resizing = false;
             BeginMoveDrag(press);
         }
     }
