@@ -28,6 +28,9 @@ public static class Palette
     public static readonly IImmutableBrush Hair = new ImmutableSolidColorBrush(Colors.White, 0.08);
     public static readonly IImmutableBrush Warn = Solid("#fab219");
     public static readonly IImmutableBrush Crit = Solid("#ec6a5a");
+    /// <summary>The battery column's bars above 25 % (yellow Warn, then red Crit below); the unlit bars show the gauge's extent.</summary>
+    public static readonly IImmutableBrush Battery = Solid("#44ad49");
+    public static readonly IImmutableBrush BatteryEmpty = new ImmutableSolidColorBrush(Colors.White, 0.08);
 
     public static readonly IPen PinPen = new ImmutablePen(Ink3, 1);
     public static readonly IPen GridPen = new ImmutablePen(Solid("#2c2c2a"), 1);

@@ -42,6 +42,14 @@ public static class Fmt
     /// <summary>InternetCheck rounds failed in a row → "Yes", "Failing" (one), "No" (two or more), "–" (not checked).</summary>
     public static string Internet(int? failures) => failures switch { null => "–", 0 => "Yes", 1 => "Failing", _ => "No" };
 
+    /// <summary>Time left on battery, to the minute → "2 h 15 min", "2 h", "45 min".</summary>
+    public static string TimeLeft(TimeSpan t)
+    {
+        long minutes = (long)Math.Round(Math.Max(0, t.TotalMinutes), MidpointRounding.AwayFromZero);
+        long h = minutes / 60, m = minutes % 60;
+        return h == 0 ? $"{m} min" : m == 0 ? $"{h} h" : $"{h} h {m} min";
+    }
+
     /// <summary>Task Manager's up-time format: d:hh:mm:ss.</summary>
     public static string Uptime(TimeSpan t) => $"{(int)t.TotalDays}:{t.Hours:00}:{t.Minutes:00}:{t.Seconds:00}";
 

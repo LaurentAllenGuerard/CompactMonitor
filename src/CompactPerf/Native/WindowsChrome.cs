@@ -39,6 +39,7 @@ internal static class WindowsChrome
     public const uint WM_EXITSIZEMOVE = 0x0232;
     public const uint WM_APP_FORCE_FULLSCREEN = 0x8000 + 1; // WM_APP + 1, test hook only
     public const uint WM_APP_FORCE_HOME_SCREEN_OFF = 0x8000 + 2; // test hook only: the saved place's screen counts as unplugged
+    public const uint WM_APP_FORCE_BATTERY = 0x8000 + 3; // test hook only: wParam > 0 runs "on battery" at wParam - 1 %, 0 clears it
     public const int PBT_APMSUSPEND = 0x0004;
     public const int PBT_APMRESUMESUSPEND = 0x0007;
     public const int PBT_APMRESUMEAUTOMATIC = 0x0012;

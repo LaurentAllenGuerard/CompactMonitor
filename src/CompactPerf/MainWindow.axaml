@@ -47,6 +47,7 @@
         <MenuItem x:Name="WiredItem" Header="Hide wired adapters while Wi-Fi is connected" Click="OnHideWired" ToggleType="CheckBox" />
         <MenuItem x:Name="InternetItem" Header="Check the internet connection (network card turns red when it fails)" Click="OnCheckInternet" ToggleType="CheckBox" />
         <MenuItem x:Name="GraphsItem" Header="Show graphs row" Click="OnGraphs" ToggleType="CheckBox" />
+        <MenuItem x:Name="BatteryItem" Header="Show the battery while on battery power" Click="OnShowBattery" ToggleType="CheckBox" />
         <MenuItem x:Name="AutostartItem" Header="Start with Windows" Click="OnAutostart" ToggleType="CheckBox" />
         <Separator />
         <MenuItem Header="Unpin details" Click="OnUnpin" />
@@ -57,12 +58,15 @@
       </ContextMenu>
     </Border.ContextMenu>
 
-    <Grid RowDefinitions="*,Auto">
+    <!-- the columns: the tiles, the battery (shown while on battery power) and the width the toggles' bar takes,
+         set from code -->
+    <Grid x:Name="Body" RowDefinitions="*,Auto" ColumnDefinitions="*,Auto,Auto">
       <ui:ReflowPanel x:Name="Tiles" />
+      <ui:BatteryColumn x:Name="Battery" Grid.Column="1" IsVisible="False" />
       <!-- a slim bar right of the tiles (they leave its width free) that unfolds over them while hovered; the
            toggles are added from code and the window handles their clicks -->
-      <ui:ToggleColumn x:Name="Toggles" Margin="0,2" />
-      <ui:DetailsRow x:Name="Details" Grid.Row="1" />
+      <ui:ToggleColumn x:Name="Toggles" Grid.ColumnSpan="3" Margin="0,2" />
+      <ui:DetailsRow x:Name="Details" Grid.Row="1" Grid.ColumnSpan="3" />
     </Grid>
   </Border>
 </Window>

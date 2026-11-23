@@ -229,6 +229,31 @@ P0 and P1 are built and verified on this machine (`src/CompactPerf`, Avalonia 11
   hidden; snapping off returns to the exact spot; drops are adopted and saved; a minimize is undone within 2 s;
   a second launch lifts the widget from z-order 19 of 21 to the top of the normal windows, a run with arguments
   does not. Not tested: a real monitor going off and on.
+- Battery column (2026-11-22): while the computer runs on its battery, a slim card (`Ui/BatteryColumn`) sits right
+  of the others, before the toggles' bar: the charge on the cards' text line (16 px bold, centered, reserving
+  "100%") and, in the graph area under it, ten bars that fill from the bottom, one per started 10 % — green
+  (`#44ad49`) above 25 %, the warning yellow at 25 % and below, red at 15 % and below (the thresholds asked for
+  right after the first request), the number taking their color from 25 % down. Without the graph area the bars
+  are a thin row under the number. The card is 58 DIP wide at 1.00× (the cards' margin and, all round, their
+  vertical padding around "100%") and spans every row of cards. Like the details row with the height, it adds its
+  width to the window when it appears and takes it off when it goes, so the cards keep their scale
+  (`ReflowPanel.BestFit` counts it once at every column count), and the saved width leaves it out. A window in the
+  right half of its screen, snapped to a right corner or not, keeps its right edge, placed as soon as that resize
+  lands rather than after the 0.4 s debounce, so it grows on its left and is back at its place once the card goes
+  (with snapping off, growing to the right would have pushed it inside the screen and saved it there). Its tooltip gives the system's estimate of the time left and says when battery saver is
+  on. The power state comes with every snapshot (`BatterySample`): on Windows `GetSystemPowerStatus` (flag 128, no
+  system battery: none; AC line offline: on battery), at most 0.4 ms a tick; on Linux `/sys/class/power_supply`
+  (any Mains or USB supply online: plugged in; the system batteries' energy or charge added up; a mouse's or a
+  headset's battery, scope "Device", left out). A failed read leaves the card as it is. Menu item "Show the
+  battery while on battery power" (setting `ShowBattery`, default on); test aids `COMPACTPERF_BATTERY=<percent>`,
+  the `WM_APP + 3` hook (wParam: percent + 1, 0 for the real state) and `COMPACTPERF_FAULT=battery`; `--probe`
+  prints the battery. Verified headlessly with the real window fed snapshots: one row 1000 → 1059 → 1000 DIP at a
+  steady 1.04×, two rows 625 → 684 → 625 with the card spanning both, a window in the top-right corner keeping
+  its right edge (x 912 → 853 → 912), the colors at 100/87/60/26/25/16/15/5 % and "–", and at 0.6×, 1.5× and
+  without graphs. Live, on the published widget (870 × 102 px at 28,36 on the laptop screen, its left half, on AC
+  power): the hook showed the card at the next sample, 0.6 s later, 920 px wide with the left edge in place, green
+  at 60 %, yellow at 20 %, red at 10 %, and clearing it brought back the same rectangle. A real unplug was not
+  tried.
 - Next: P6 macOS provider (§3.7); NetworkManager D-Bus client for Linux Wi-Fi facts.
 
 ---
@@ -633,7 +658,7 @@ Common (Avalonia):
   NVML, D-Bus connection) on resume.
 - Right-click menu: update speed (0.5 / 1 / 4 s), window presets (1 row / 2 rows / 3 rows /
   1 column, at the current scale) and reset to 100 %, opacity, snap to corner, always on top, click-through, hide behind full-screen
-  apps, virtual adapters, check the internet connection, graphs row, pin details for a tile, start at login, open the OS monitor (Task Manager / Activity Monitor / `gnome-system-monitor`), exit.
+  apps, virtual adapters, check the internet connection, graphs row, battery card while on battery, pin details for a tile, start at login, open the OS monitor (Task Manager / Activity Monitor / `gnome-system-monitor`), exit.
 - Tray icon (`TrayIcon` + `NativeMenu`, created only for real runs): left click shows/hides the widget,
   menu: click-through, system monitor, exit. Hidden from the tray means hidden until shown from there again
   (the full-screen logic and the corner snap stand down meanwhile).

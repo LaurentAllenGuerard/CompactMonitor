@@ -10,6 +10,7 @@ internal sealed class LinuxMetricsProvider : IMetricsProvider
     readonly LinuxDiskSampler? _disk;
     readonly LinuxNetworkSampler? _network;
     readonly LinuxGpuSampler? _gpu;
+    readonly LinuxBatterySampler? _battery;
 
     public string Name => "linux";
     public string? Diagnostics { get; private set; }
@@ -22,6 +23,7 @@ internal sealed class LinuxMetricsProvider : IMetricsProvider
         _disk = Try(() => new LinuxDiskSampler(), "disk");
         _network = Try(() => new LinuxNetworkSampler(), "network");
         _gpu = Try(() => new LinuxGpuSampler(), "gpu");
+        _battery = Try(() => new LinuxBatterySampler(), "battery");
         _cpu?.Read(); // prime the /proc/stat delta so the first tick has a value
     }
 
@@ -63,8 +65,10 @@ internal sealed class LinuxMetricsProvider : IMetricsProvider
         double tNet = Lap(sw);
         var gpus = _gpu is not null ? Guard(() => _gpu.Read(now), "gpu", Array.Empty<GpuSample>(), failed) : Array.Empty<GpuSample>();
         double tGpu = Lap(sw);
-        Diagnostics = $"cpu {tCpu:0.0} mem {tMem:0.0} disk {tDisk:0.0} net {tNet:0.0} gpu {tGpu:0.0} ms";
-        return new Snapshot(now, cpu, memory, disks, nets, gpus, failed.Count == 0 ? null : failed);
+        var battery = _battery is not null ? Guard(() => _battery.Read(), "battery", (BatterySample?)null, failed) : null;
+        double tBattery = Lap(sw);
+        Diagnostics = $"cpu {tCpu:0.0} mem {tMem:0.0} disk {tDisk:0.0} net {tNet:0.0} gpu {tGpu:0.0} battery {tBattery:0.0} ms";
+        return new Snapshot(now, cpu, memory, disks, nets, gpus, failed.Count == 0 ? null : failed, Battery: battery);
     }
 
     static double Lap(Stopwatch sw)

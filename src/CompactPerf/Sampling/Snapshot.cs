@@ -66,6 +66,12 @@ public sealed record NetSample(string Name, string Description, bool IsWifi, dou
 /// <param name="Kind">"Integrated" or "Discrete" on hybrid laptops, null when the driver does not say.</param>
 public sealed record GpuSample(int Index, string Name, double? Percent, double? TemperatureC, double? DedicatedUsedGB, string? Kind, double? DedicatedTotalGB = null);
 
+/// <param name="OnBattery">The computer runs on its battery (no AC power); false while plugged in.</param>
+/// <param name="Percent">Charge 0–100, null when the system does not know it.</param>
+/// <param name="TimeLeft">The system's estimate of the time left on battery; null while plugged in or before it has one.</param>
+/// <param name="Saver">Battery saver is on.</param>
+public readonly record struct BatterySample(bool OnBattery, int? Percent, TimeSpan? TimeLeft = null, bool Saver = false);
+
 /// <summary>The user's rule "do not show the wired adapters while Wi-Fi is connected" (MetricsOptions.HideWiredWhenWifi).</summary>
 public static class NetFilter
 {
@@ -84,6 +90,7 @@ public static class NetFilter
 /// their tiles and show "–" instead of disappearing.</param>
 /// <param name="InternetFailures">InternetCheck rounds failed in a row (0 answers, 1 failing, 2 or more down); null
 /// while the check is off or before its first round ends.</param>
+/// <param name="Battery">The power source and the charge; null without a system battery (a desktop).</param>
 public sealed record Snapshot(
     DateTime Time,
     CpuSample? Cpu,
@@ -92,7 +99,8 @@ public sealed record Snapshot(
     IReadOnlyList<NetSample> Nets,
     IReadOnlyList<GpuSample> Gpus,
     IReadOnlyList<string>? Failed = null,
-    int? InternetFailures = null)
+    int? InternetFailures = null,
+    BatterySample? Battery = null)
 {
     public bool HasFailed(string sampler) => Failed is not null && Failed.Contains(sampler);
 

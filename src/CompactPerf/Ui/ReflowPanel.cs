@@ -65,9 +65,10 @@ public sealed class ReflowPanel : Panel
     /// <summary>
     /// The column count and uniform scale at which the given unit-scale sizes are biggest inside the box: for each
     /// column count the scale is the smaller of the width and height ratios, and the largest wins (ties go to
-    /// more columns, i.e. fewer rows).
+    /// more columns, i.e. fewer rows). <paramref name="extraWidth"/> is the unit-scale width of a column beside the
+    /// grid that spans all its rows (the battery column), added at every column count.
     /// </summary>
-    public static (int Cols, double Scale) BestFit(IReadOnlyList<Size> unitSizes, double availableWidth, double availableHeight, int maxColumns)
+    public static (int Cols, double Scale) BestFit(IReadOnlyList<Size> unitSizes, double availableWidth, double availableHeight, int maxColumns, double extraWidth = 0)
     {
         int n = unitSizes.Count;
         if (n == 0) return (1, 1);
@@ -77,7 +78,7 @@ public sealed class ReflowPanel : Panel
         {
             var nat = Natural(unitSizes, cols);
             if (nat.Width <= 0 || nat.Height <= 0) continue;
-            double s = Math.Min(availableWidth / nat.Width, availableHeight / nat.Height);
+            double s = Math.Min(availableWidth / (nat.Width + extraWidth), availableHeight / nat.Height);
             if (s > best + 1e-6) { best = s; bestCols = cols; }
         }
         return (bestCols, best);

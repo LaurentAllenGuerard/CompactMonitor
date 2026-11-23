@@ -55,6 +55,10 @@ public partial class MainWindow : Window
     bool _hiddenByUser;                        // hidden from the tray icon: stays hidden until shown from there again
     bool _pausedForSession;
     bool _hooked;
+    BatterySample? _battery;                   // the last power state, for the menu item
+    int? _forcedBattery;                       // test hook or COMPACTPERF_BATTERY: runs "on battery" at this charge
+    bool _placeAfterResize;                    // the battery column came or went: placed at once after the resize, not after the debounce
+    int? _keepRight;                           // ... and the window is in the right half of its screen: this right edge (pixels) stays
 
     public MainWindow() : this(Array.Empty<string>()) { }
 
@@ -69,13 +73,15 @@ public partial class MainWindow : Window
         MetricsOptions.IncludeVirtualAdapters = _settings.ShowVirtualAdapters;
         MetricsOptions.HideWiredWhenWifi = _settings.HideWiredWhenWifi;
         MetricsOptions.CheckInternet = _settings.CheckInternet;
+        if (int.TryParse(Environment.GetEnvironmentVariable("COMPACTPERF_BATTERY"), out int fakeCharge)) _forcedBattery = Math.Clamp(fakeCharge, 0, 100);
         _metrics = TileMetrics.At(1, _settings.ShowGraphs);
         InitializeComponent();
 
         if (!OperatingSystem.IsWindows()) Opacity = Math.Clamp(_settings.Opacity, 0.2, 1); // Windows uses the layered-window alpha instead
         Tiles.MaxColumns = MaxColumns;
         BuildPlaceholderTiles();
-        Tiles.Margin = new Thickness(0, 0, TogglesWidth, 0);
+        Battery.Metrics = _metrics;
+        Body.ColumnDefinitions[2].Width = new GridLength(TogglesWidth);
         Toggles.Add(_snapToggle);
         Toggles.Add(_onTopToggle);
         UpdateSnapToggle();
@@ -104,7 +110,24 @@ public partial class MainWindow : Window
             if (!_hooked) _dropped = true;
             RestartGeometryTimer();
         };
-        SizeChanged += (_, _) => { if (IsLoaded) { UpdateScale(); RestartGeometryTimer(); } };
+        SizeChanged += (_, _) =>
+        {
+            if (!IsLoaded) return;
+            UpdateScale();
+            if (_placeAfterResize)
+            {
+                // the battery column came or went: the window keeps its right edge or its corner now, not 0.4 s later
+                _placeAfterResize = false;
+                if (!_dragging)
+                {
+                    if (_keepRight is { } right && Screens.ScreenFromWindow(this) is { } screen)
+                        SetPosition(new PixelPoint(right - PixelSizeOn(screen).Width, Position.Y));
+                    Place();
+                }
+                _keepRight = null;
+            }
+            RestartGeometryTimer();
+        };
         ScalingChanged += (_, _) => RestartGeometryTimer();
         Closed += OnClosed;
 
@@ -169,7 +192,7 @@ public partial class MainWindow : Window
         ApplyInitialPosition();
         _keepTimer.Start();
         if (!_args.Contains("--no-sampling")) _loop.Start(); // --no-sampling: measure the UI's own idle cost
-        Log.Write($"opened: position={Position} size={Width}x{Height} client={ClientSize} scaling={RenderScaling} provider={_provider.Name} scale={_metrics.Name} clickThrough={_clickThrough} opacity={_settings.Opacity:0.00} hideOnFullScreen={_settings.HideOnFullScreen} snapToCorner={_settings.SnapToCorner} alwaysOnTop={_settings.AlwaysOnTop}");
+        Log.Write($"opened: position={Position} size={Width}x{Height} client={ClientSize} scaling={RenderScaling} provider={_provider.Name} scale={_metrics.Name} clickThrough={_clickThrough} opacity={_settings.Opacity:0.00} hideOnFullScreen={_settings.HideOnFullScreen} snapToCorner={_settings.SnapToCorner} alwaysOnTop={_settings.AlwaysOnTop} showBattery={_settings.ShowBattery}{(_forcedBattery is { } charge ? $" forcedBattery={charge}%" : "")}");
         LogNaturalSizes();
 
         if (ArgValue("--screenshot") is { } path)
@@ -247,6 +270,11 @@ public partial class MainWindow : Window
             case WindowsChrome.WM_APP_FORCE_HOME_SCREEN_OFF: // test hook: wParam 1 pretends the saved place's screen is unplugged, 0 clears it
                 _forcedHomeScreenOff = (int)wParam != 0;
                 Log.Write($"test hook: forced home screen off = {_forcedHomeScreenOff}");
+                handled = true;
+                break;
+            case WindowsChrome.WM_APP_FORCE_BATTERY: // test hook: wParam > 0 runs "on battery" at wParam - 1 % from the next sample, 0 clears it
+                _forcedBattery = (int)wParam > 0 ? Math.Min(100, (int)wParam - 1) : null;
+                Log.Write($"test hook: forced battery = {(_forcedBattery is { } charge ? charge + "%" : "off")}");
                 handled = true;
                 break;
         }
@@ -458,7 +486,7 @@ public partial class MainWindow : Window
     {
         if (_tiles.Count == 0) return;
         var natural = ReflowPanel.Natural(_tiles.Select(t => t.SizeFor(_metrics)).ToList(), _tiles.Count);
-        double width = Math.Ceiling(natural.Width + RootPadding + TogglesWidth);
+        double width = Math.Ceiling(natural.Width + RootPadding + TogglesWidth + BatteryWidth);
         double height = Math.Ceiling(natural.Height + RootPadding + DetailsHeight);
         // grow only: smaller content keeps the window as the user left it
         if (width > Width + 0.5) Width = width;
@@ -482,6 +510,9 @@ public partial class MainWindow : Window
                     case TileKind.Gpu: tile.SetGpu(s.Gpus.FirstOrDefault(g => $"gpu:{g.Index}" == tile.Key)); break;
                 }
             }
+            // a failed battery read leaves the column as it is; the test hook's charge stands in for the real one
+            if (_forcedBattery is { } charge) RefreshBattery(new BatterySample(true, charge));
+            else if (!s.HasFailed("battery")) RefreshBattery(s.Battery);
             RefitToContent();
             RefreshDetails();
         }
@@ -533,13 +564,50 @@ public partial class MainWindow : Window
         if (Math.Abs(delta) >= 1) Height = Math.Ceiling(Height + delta);
     }
 
+    // ---- battery --------------------------------------------------------------------------------
+
+    /// <summary>Width the battery column takes right of the tiles at the current scale (0 while hidden).</summary>
+    double BatteryWidth => BatteryWidthAt(_metrics);
+
+    double BatteryWidthAt(TileMetrics metrics) => Battery.IsVisible ? Battery.SizeFor(metrics).Width : 0;
+
+    /// <summary>
+    /// Shows the battery column while the computer runs on its battery (and the menu item is on) and hides it on AC
+    /// power. Like the details row with the height, it moves the window's edge by exactly the column's width, so the
+    /// tiles keep their scale. A window in the right half of its screen (one snapped to a right corner, too) keeps its
+    /// right edge, so it grows and shrinks on its left and is back where it was once the column goes.
+    /// </summary>
+    void RefreshBattery(BatterySample? battery)
+    {
+        _battery = battery;
+        if (battery is { } b) Battery.Set(b);
+        bool show = _settings.ShowBattery && battery is { OnBattery: true };
+        if (show == Battery.IsVisible) return;
+        double before = BatteryWidth;
+        Battery.IsVisible = show;
+        Log.Write(show ? $"on battery at {Fmt.Pct(battery!.Value.Percent)}: battery column shown"
+            : battery is { OnBattery: true } ? "battery column turned off" : "on AC power: battery column hidden");
+        if (!IsLoaded) return;
+        double delta = BatteryWidth - before;
+        if (Math.Abs(delta) < 1) return;
+        _keepRight = null;
+        if (Screens.ScreenFromWindow(this) is { } screen)
+        {
+            int w = PixelSizeOn(screen).Width;
+            var area = screen.WorkingArea;
+            if (Position.X + w / 2 >= area.X + area.Width / 2) _keepRight = Position.X + w;
+        }
+        Width = Math.Ceiling(Width + delta);
+        _placeAfterResize = true;
+    }
+
     /// <summary>Sets the window height to the tiles plus the details row at the current width and density.</summary>
     void FitHeightToContent()
     {
         if (_tiles.Count == 0) return;
         double width = ClientSize.Width > 0 ? ClientSize.Width : Width;
         var sizes = _tiles.Select(t => t.SizeFor(_metrics)).ToList();
-        int cols = Tiles.FixedColumns > 0 ? Tiles.FixedColumns : ReflowPanel.Fit(sizes, width - RootPadding - TogglesWidth, MaxColumns).Cols;
+        int cols = Tiles.FixedColumns > 0 ? Tiles.FixedColumns : ReflowPanel.Fit(sizes, width - RootPadding - TogglesWidth - BatteryWidth, MaxColumns).Cols;
         var fit = ReflowPanel.Natural(sizes, cols);
         double detailsH = 0;
         if (Details.IsVisible)
@@ -568,13 +636,14 @@ public partial class MainWindow : Window
         double availH = ClientSize.Height - RootPadding - (Details.IsVisible ? Details.DesiredSize.Height : 0);
         if (availW <= 0 || availH <= 0) return;
         var unit = TileMetrics.At(1, _settings.ShowGraphs);
-        var (cols, scale) = ReflowPanel.BestFit(_tiles.Select(t => t.SizeFor(unit)).ToList(), availW, availH, MaxColumns);
+        // the battery column, while it shows, spans every row: its width counts once at any column count
+        var (cols, scale) = ReflowPanel.BestFit(_tiles.Select(t => t.SizeFor(unit)).ToList(), availW, availH, MaxColumns, BatteryWidthAt(unit));
         var target = TileMetrics.At(scale, _settings.ShowGraphs);
         // glyph widths are not perfectly linear in the font size: step down until the real size fits
         for (int i = 0; i < 10 && target.Scale > TileMetrics.MinScale; i++)
         {
             var nat = ReflowPanel.Natural(_tiles.Select(t => t.SizeFor(target)).ToList(), cols);
-            if (nat.Width <= availW + 0.5 && nat.Height <= availH + 0.5) break;
+            if (nat.Width + BatteryWidthAt(target) <= availW + 0.5 && nat.Height <= availH + 0.5) break;
             target = TileMetrics.At(target.Scale - 0.01, _settings.ShowGraphs);
         }
         Tiles.FixedColumns = cols;
@@ -586,6 +655,7 @@ public partial class MainWindow : Window
         if (target.Equals(_metrics)) return;
         _metrics = target;
         foreach (var t in _tiles) t.Metrics = target;
+        Battery.Metrics = target;
         Toggles.Margin = new Thickness(0, target.CardMargin, 0, target.CardMargin); // the column spans the cards' height
         // only a row already showing is redrawn at the new size: showing it is RefreshDetails' job, which also grows
         // the window for it (shown from here at start-up, the row covered the cards and every save shrank the height)
@@ -601,16 +671,17 @@ public partial class MainWindow : Window
         int cols = Math.Clamp((n + rows - 1) / rows, 1, MaxColumns);
         var m = scale is { } s ? TileMetrics.At(s, _settings.ShowGraphs) : _metrics;
         var natural = ReflowPanel.Natural(_tiles.Select(t => t.SizeFor(m)).ToList(), cols);
+        double batteryW = BatteryWidthAt(m);
         Tiles.FixedColumns = cols;
         ApplyMetrics(m);
         double detailsH = 0;
         if (Details.IsVisible)
         {
             Details.InvalidateMeasure();
-            Details.Measure(new Size(natural.Width + TogglesWidth, double.PositiveInfinity)); // the row spans the toggles too
+            Details.Measure(new Size(natural.Width + batteryW + TogglesWidth, double.PositiveInfinity)); // the row spans the battery and the toggles too
             detailsH = Details.DesiredSize.Height;
         }
-        Width = Math.Ceiling(natural.Width + RootPadding + TogglesWidth);
+        Width = Math.Ceiling(natural.Width + RootPadding + TogglesWidth + batteryW);
         Height = Math.Ceiling(natural.Height + RootPadding + detailsH);
     }
 
@@ -618,14 +689,16 @@ public partial class MainWindow : Window
     {
         int n = _tiles.Count;
         if (n == 0) return;
-        var unit = _tiles.Select(t => t.SizeFor(TileMetrics.At(1, _settings.ShowGraphs))).ToList();
+        var unitMetrics = TileMetrics.At(1, _settings.ShowGraphs);
+        var unit = _tiles.Select(t => t.SizeFor(unitMetrics)).ToList();
+        double batteryW = BatteryWidthAt(unitMetrics);
         var parts = new List<string>();
         for (int cols = Math.Min(n, MaxColumns); cols >= 1; cols--)
         {
             var a = ReflowPanel.Natural(unit, cols);
-            parts.Add($"{cols} cols: {a.Width + RootPadding + TogglesWidth:0}x{a.Height + RootPadding:0}");
+            parts.Add($"{cols} cols: {a.Width + RootPadding + TogglesWidth + batteryW:0}x{a.Height + RootPadding:0}");
         }
-        Log.Write($"natural window sizes at 1.00x: {string.Join("; ", parts)}; now {_metrics.Name} in {Tiles.Columns} cols");
+        Log.Write($"natural window sizes at 1.00x{(batteryW > 0 ? $" with the battery column ({batteryW:0} DIP)" : "")}: {string.Join("; ", parts)}; now {_metrics.Name} in {Tiles.Columns} cols");
     }
 
     // ---- geometry ----------------------------------------------------------------------------
@@ -765,7 +838,7 @@ public partial class MainWindow : Window
     void SaveGeometry()
     {
         if (_ephemeral || _hiddenForFullScreen || _hiddenByUser) return;
-        _settings.Width = Width - TogglesWidth;    // the tiles' own width: the toggle column adds itself back
+        _settings.Width = Width - TogglesWidth - BatteryWidth; // the tiles' own width: the toggle and battery columns add themselves back
         _settings.Height = Height - DetailsHeight; // the tiles' own height: the row adds itself back when it shows
         if (!_away)
         {
@@ -877,6 +950,7 @@ public partial class MainWindow : Window
         WiredItem.IsChecked = _settings.HideWiredWhenWifi;
         InternetItem.IsChecked = _settings.CheckInternet;
         GraphsItem.IsChecked = _settings.ShowGraphs;
+        BatteryItem.IsChecked = _settings.ShowBattery;
         AutostartItem.Header = OperatingSystem.IsWindows() ? "Start with Windows" : "Start at login";
         AutostartItem.IsChecked = Autostart.IsEnabled();
     }
@@ -930,6 +1004,13 @@ public partial class MainWindow : Window
         ApplyMetrics(TileMetrics.At(_metrics.Scale, _settings.ShowGraphs));
         RefreshDetails();
         FitHeightToContent();
+        if (!_ephemeral) _settings.Save();
+    }
+
+    void OnShowBattery(object? sender, RoutedEventArgs e)
+    {
+        _settings.ShowBattery = !_settings.ShowBattery;
+        RefreshBattery(_battery);
         if (!_ephemeral) _settings.Save();
     }
 
@@ -1006,7 +1087,7 @@ public partial class MainWindow : Window
                 bitmap.Render(Root);
                 bitmap.Save(path);
                 Log.Write($"screenshot saved to {path} ({size.Width}x{size.Height}) position={Position} client={ClientSize} columns={Tiles.Columns} rows={Tiles.Rows} scale={_metrics.Name} lastSampleMs={_loop.LastSampleMs:0.00}");
-                Log.Write("tile texts: " + string.Join(" ; ", _tiles.Select(t => t.DebugText)));
+                Log.Write("tile texts: " + string.Join(" ; ", _tiles.Select(t => t.DebugText)) + (Battery.IsVisible ? " ; battery|" + Battery.Text : ""));
             }
             catch (Exception ex) { Log.Write("screenshot failed: " + ex); }
             Close();

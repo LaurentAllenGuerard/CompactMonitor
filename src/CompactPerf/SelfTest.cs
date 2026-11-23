@@ -11,7 +11,8 @@ namespace CompactPerf;
 /// <summary>
 /// `CompactPerf --selftest`: checks of the pure logic that real hardware cannot exercise on every machine:
 /// GPU counter parsing and the busiest-engine aggregation for several adapters, disk instance names, number
-/// formats, the network axis maximum, the reflow arithmetic, the sparkline ring and the settings round trip.
+/// formats, the network axis maximum, the reflow arithmetic, the sparkline ring, the battery's decoding and its
+/// column's bars and colors, and the settings round trip.
 /// </summary>
 internal static class SelfTest
 {
@@ -34,6 +35,22 @@ internal static class SelfTest
         Check("uptime", Fmt.Uptime(new TimeSpan(1, 2, 33, 12)) == "1:02:33:12");
         Check("percent", Fmt.Pct(99.6) == "100%" && Fmt.Pct(null) == "–");
         Check("signal bars", Fmt.Bars(89) == "▮▮▮▮▮" && Fmt.Bars(45) == "▮▮▮▯▯");
+        Check("time left", Fmt.TimeLeft(TimeSpan.FromMinutes(135)) == "2 h 15 min" && Fmt.TimeLeft(TimeSpan.FromMinutes(120.2)) == "2 h" && Fmt.TimeLeft(TimeSpan.FromSeconds(2690)) == "45 min");
+
+        Check("battery: SYSTEM_POWER_STATUS on battery with time left and saver, plugged in, a desktop's no battery, an unknown charge",
+            BatterySampler.From(0, 2, 37, 1, 5700) == new BatterySample(true, 37, TimeSpan.FromMinutes(95), true)
+            && BatterySampler.From(1, 9, 60, 0, uint.MaxValue) == new BatterySample(false, 60)
+            && BatterySampler.From(1, 128, 255, 0, uint.MaxValue) is null
+            && BatterySampler.From(0, 255, 255, 0, uint.MaxValue) == new BatterySample(true, null));
+        Check("battery column: one bar per started 10 %",
+            BatteryColumn.LitBars(87) == 9 && BatteryColumn.LitBars(100) == 10 && BatteryColumn.LitBars(5) == 1 && BatteryColumn.LitBars(10) == 1
+            && BatteryColumn.LitBars(11) == 2 && BatteryColumn.LitBars(0) == 0 && BatteryColumn.LitBars(null) == 0);
+        Check("battery column: green above 25 %, yellow at 25 % and below, red at 15 % and below",
+            BatteryColumn.BarBrush(26) == Palette.Battery && BatteryColumn.BarBrush(25) == Palette.Warn && BatteryColumn.BarBrush(16) == Palette.Warn
+            && BatteryColumn.BarBrush(15) == Palette.Crit && BatteryColumn.BarBrush(1) == Palette.Crit);
+        Check("battery column: tooltip",
+            BatteryColumn.Describe(new BatterySample(true, 37, TimeSpan.FromMinutes(95), true)) == "On battery: 37%, about 1 h 35 min left. Battery saver is on."
+            && BatteryColumn.Describe(new BatterySample(true, 80)) == "On battery: 80%.");
 
         Check("tile: rate number", Tile.RateNumber(35.14) == "35.1" && Tile.RateNumber(114.2) == "114");
         Check("tile: axis max 100 Kbps", Tile.NiceMaxBps(72_000) == 100_000f);
@@ -89,16 +106,18 @@ internal static class SelfTest
         Check("fit: wide box is one row", wide.Cols == 5 && Math.Abs(wide.Scale - 1.125) < 1e-9);
         Check("fit: square box is two columns", square.Cols == 2 && Math.Abs(square.Scale - 1.25) < 1e-9);
         Check("fit: tall box is one column", tall.Cols == 1 && Math.Abs(tall.Scale - 1.25) < 1e-9);
+        var withBattery = ReflowPanel.BestFit(unit, 900, 120, 8, extraWidth: 100);
+        Check("fit: a column beside the grid (the battery) takes its width at every column count", withBattery.Cols == 5 && Math.Abs(withBattery.Scale - 1) < 1e-9);
 
         var spark = new Sparkline();
         for (int i = 1; i <= 70; i++) spark.Push(i);
         Check("sparkline: keeps 60 samples, peak is the newest", spark.Count == 60 && spark.Peak() == 70);
 
-        var settings = new Settings { Width = 549, Height = 92, Opacity = 0.8, ClickThrough = true, PinnedTile = "net:Wi-Fi", ShowVirtualAdapters = false, SnapToCorner = false, AlwaysOnTop = false, CheckInternet = false };
+        var settings = new Settings { Width = 549, Height = 92, Opacity = 0.8, ClickThrough = true, PinnedTile = "net:Wi-Fi", ShowVirtualAdapters = false, SnapToCorner = false, AlwaysOnTop = false, CheckInternet = false, ShowBattery = false };
         var back = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(settings))!;
-        Check("settings: json round trip", back.Width == 549 && back.Opacity == 0.8 && back.ClickThrough && back.PinnedTile == "net:Wi-Fi" && !back.ShowVirtualAdapters && !back.SnapToCorner && !back.AlwaysOnTop && !back.CheckInternet);
+        Check("settings: json round trip", back.Width == 549 && back.Opacity == 0.8 && back.ClickThrough && back.PinnedTile == "net:Wi-Fi" && !back.ShowVirtualAdapters && !back.SnapToCorner && !back.AlwaysOnTop && !back.CheckInternet && !back.ShowBattery);
         var old = JsonSerializer.Deserialize<Settings>("{\"Corner\":3}")!;
-        Check("settings: a file from before the toggles snaps, stays on top and checks the internet", old.SnapToCorner && old.AlwaysOnTop && old.CheckInternet);
+        Check("settings: a file from before the toggles snaps, stays on top, checks the internet and shows the battery", old.SnapToCorner && old.AlwaysOnTop && old.CheckInternet && old.ShowBattery);
 
         int calls = 0;
         bool answers = false;
@@ -300,6 +319,28 @@ internal static class SelfTest
             Check("linux gpu: AMD card 37 %, 61 °C, 1.0 GB; Intel card without utilization; connector dirs skipped",
                 g1.Count == 2 && g1[0].Name == "AMD Radeon (0x73bf)" && g1[0].Percent == 37 && g1[0].TemperatureC == 61
                 && g1[0].DedicatedUsedGB is { } v && Math.Abs(v - 1.0) < 1e-9 && g1[1].Percent is null && g1[1].Name.StartsWith("Intel"));
+
+            W("/sys/class/power_supply/AC/type", "Mains\n");
+            W("/sys/class/power_supply/AC/online", "0\n");
+            W("/sys/class/power_supply/BAT0/type", "Battery\n");
+            W("/sys/class/power_supply/BAT0/present", "1\n");
+            W("/sys/class/power_supply/BAT0/status", "Discharging\n");
+            W("/sys/class/power_supply/BAT0/capacity", "64\n");
+            W("/sys/class/power_supply/BAT0/energy_now", "32000000\n");
+            W("/sys/class/power_supply/BAT0/energy_full", "50000000\n");
+            W("/sys/class/power_supply/BAT0/power_now", "16000000\n");
+            W("/sys/class/power_supply/hidpp_battery_0/type", "Battery\n"); // a wireless mouse
+            W("/sys/class/power_supply/hidpp_battery_0/scope", "Device\n");
+            W("/sys/class/power_supply/hidpp_battery_0/capacity", "10\n");
+            W("/sys/class/power_supply/ucsi-source-psy-USBC000-001/type", "USB\n");
+            W("/sys/class/power_supply/ucsi-source-psy-USBC000-001/online", "0\n");
+            var battery = new LinuxBatterySampler();
+            var b1 = battery.Read();
+            W("/sys/class/power_supply/AC/online", "1\n");
+            W("/sys/class/power_supply/BAT0/status", "Charging\n");
+            var b2 = battery.Read();
+            Check("linux battery: on battery at 64 % with 2 h left from energy and power, the mouse's battery left out; plugged in once the AC supply is online",
+                b1 == new BatterySample(true, 64, TimeSpan.FromHours(2)) && b2 == new BatterySample(false, 64));
         }
         finally
         {

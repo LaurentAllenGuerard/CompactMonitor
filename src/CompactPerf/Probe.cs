@@ -61,6 +61,9 @@ internal static class Probe
         }
         foreach (var g in s.Gpus)
             sb.Append($" | GPU {g.Index} {g.Name} {(g.Percent is { } p ? p.ToString("0.0") + "%" : "–")} {(g.TemperatureC is { } t ? t.ToString("0") + " °C" : "– °C")}{(g.DedicatedUsedGB is { } v ? " " + v.ToString("0.0") + (g.DedicatedTotalGB is { } tot ? "/" + tot.ToString("0.0") : "") + " GB" : "")}");
+        sb.Append(s.Battery is { } b
+            ? $" | Battery {Fmt.Pct(b.Percent)} {(b.OnBattery ? "on battery" : "plugged in")}{(b.TimeLeft is { } left ? ", " + Fmt.TimeLeft(left) + " left" : "")}{(b.Saver ? ", saver on" : "")}"
+            : " | no battery");
         sb.Append(" | Internet " + Fmt.Internet(s.InternetFailures));
         return sb.ToString();
     }

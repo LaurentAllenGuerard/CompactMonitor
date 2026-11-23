@@ -35,6 +35,8 @@ public sealed class Settings
     public bool ShowGraphs { get; set; } = true;
     /// <summary>Check every 5 s that the internet answers (Sampling/InternetCheck); the network cards turn dark red while it does not.</summary>
     public bool CheckInternet { get; set; } = true;
+    /// <summary>The battery column right of the cards while the computer runs on its battery (Ui/BatteryColumn).</summary>
+    public bool ShowBattery { get; set; } = true;
 
     static string FilePath => Path.Combine(Log.Dir, "settings.json");
     static readonly JsonSerializerOptions Options = new() { WriteIndented = true };

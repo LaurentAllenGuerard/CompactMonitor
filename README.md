@@ -48,7 +48,13 @@ the internet stops answering: every 5 s the widget opens a TCP connection to 1.1
 at once without sending anything (8.8.8.8 and Cloudflare's IPv6 address are tried only when that fails); one
 failed round turns the card half red, two in a row fully red, and the details row shows "Internet Yes / Failing /
 No". With no adapter up at all the card stays, showing "–", so a lost link reads as red rather than as a missing
-card. The menu item "Check the internet connection" turns the check off. Right of the cards, a slim bar holds the
+card. The menu item "Check the internet connection" turns the check off. While the computer runs on its battery,
+a slim battery card sits right of the others: the charge on the cards' line and, under it, ten bars that fill from
+the bottom (one per started 10 %), green, yellow at 25 % and below, red at 15 % and below, the number turning yellow
+and red with them; its tooltip gives the system's estimate of the time left. The window widens by the card's width
+when it appears and narrows again when the power is plugged back in, so the other cards keep their size (a widget
+in the right half of its screen, like one in a right corner, keeps its right edge); the menu item "Show the battery
+while on battery power" turns it off. Right of the cards, a slim bar holds the
 toggles folded away: point at it and it unfolds over the cards' edge, and it folds again when the pointer
 leaves. Drag the widget anywhere: it snaps to the nearest corner while the snap toggle (also "Snap to corner"
 in the menu) is on — its icon shows the widget tucked into that corner — and stays where you drop it while
@@ -63,7 +69,7 @@ reflows into 2–3 rows or a column (the arrangement that lets the tiles be bigg
 tile's title line (the CPU tile anywhere) to pin its Task Manager detail fields under the grid, right-click for the menu (update speed, window
 size presets for 1 / 2 / 3 rows or 1 column at the current scale, reset to 100 %, opacity, snap to corner, always on top, click-through,
 hide behind full-screen apps, show virtual network adapters, hide wired adapters while Wi-Fi is connected,
-check the internet connection, show graphs row, start with Windows, unpin,
+check the internet connection, show graphs row, show the battery while on battery power, start with Windows, unpin,
 open Task Manager, about, exit). **Ctrl+Alt+Shift+P** toggles click-through from anywhere; while it is on, clicks go to
 the window beneath and the menu cannot be opened, so the hotkey is the way back. The widget hides itself
 while a full-screen app is in front on its monitor and pauses sampling while the session is locked or the
@@ -98,14 +104,17 @@ The same lines are appended to the log file, so the output is never lost.
 - `--no-sampling`: run the window without the sampler (measures the UI's idle cost).
 - `--no-ui-update`: sample but never touch the UI (measures the sampler's cost inside the app).
 - `--autostart on|off|status`: manage the start-at-login entry without the window.
-- `--selftest`: 68 checks of the pure logic (GPU counter grouping for several adapters, disk instance names,
+- `--selftest`: 75 checks of the pure logic (GPU counter grouping for several adapters, disk instance names,
   number formats, reflow and the best-fit scale, sparkline ring, settings round trip, the internet check's
   failure count, the top-apps grouping, the memory layers' hit test and scale, the graphs' hover readout, the
-  Linux fixture tree); exit
+  battery's power status and its card's bars and colors, the Linux fixture tree); exit
   code 0 when all pass.
-- `COMPACTPERF_FAULT=gpu` (or cpu, memory, disk, network, pdh) in the environment makes that sampler fail every
-  tick, to see the dash and the once-a-minute log line; `COMPACTPERF_FAULT=internet` makes every internet check
-  round fail, to see the network card turn red. `--probe` prints the check's answer too.
+- `COMPACTPERF_FAULT=gpu` (or cpu, memory, disk, network, battery, pdh) in the environment makes that sampler fail
+  every tick, to see the dash and the once-a-minute log line; `COMPACTPERF_FAULT=internet` makes every internet check
+  round fail, to see the network card turn red. `--probe` prints the check's answer and the battery too.
+- `COMPACTPERF_BATTERY=20` runs the widget as if on battery at 20 %, to see the battery card on a plugged-in
+  machine. At run time the window message `WM_APP + 3` does the same (wParam: the percent + 1; 0 goes back to the
+  real power state).
 
 ## Publish and soak
 

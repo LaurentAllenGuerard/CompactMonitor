@@ -17,6 +17,7 @@ internal sealed class WindowsMetricsProvider : IMetricsProvider
     readonly DiskSampler? _disk;
     readonly NetworkSampler? _network;
     readonly GpuSampler? _gpu;
+    readonly BatterySampler? _battery;
 
     public string Name => "windows";
     public string? Diagnostics { get; private set; }
@@ -29,6 +30,7 @@ internal sealed class WindowsMetricsProvider : IMetricsProvider
         _disk = Try(() => new DiskSampler(_pdh), "disk");
         _network = Try(() => new NetworkSampler(), "network");
         _gpu = Try(() => new GpuSampler(_pdh), "gpu");
+        _battery = Try(() => new BatterySampler(), "battery");
         _pdh.Collect(); // first collection: rate counters need two samples before they report a value
     }
 
@@ -78,8 +80,10 @@ internal sealed class WindowsMetricsProvider : IMetricsProvider
         double tNet = Lap(sw);
         var gpus = collected && _gpu is not null ? Guard(() => _gpu.Read(_pdh, now), "gpu", Array.Empty<GpuSample>(), failed) : Array.Empty<GpuSample>();
         double tGpu = Lap(sw);
-        Diagnostics = $"collect {tCollect:0.0} cpu {tCpu:0.0} mem {tMem:0.0} disk {tDisk:0.0} net {tNet:0.0} gpu {tGpu:0.0} ms";
-        return new Snapshot(now, cpu, memory, disks, nets, gpus, failed.Count == 0 ? null : failed);
+        var battery = _battery is not null ? Guard(() => _battery.Read(), "battery", (BatterySample?)null, failed) : null;
+        double tBattery = Lap(sw);
+        Diagnostics = $"collect {tCollect:0.0} cpu {tCpu:0.0} mem {tMem:0.0} disk {tDisk:0.0} net {tNet:0.0} gpu {tGpu:0.0} battery {tBattery:0.0} ms";
+        return new Snapshot(now, cpu, memory, disks, nets, gpus, failed.Count == 0 ? null : failed, Battery: battery);
     }
 
     static double Lap(Stopwatch sw)
