@@ -49,12 +49,12 @@ at once without sending anything (8.8.8.8 and Cloudflare's IPv6 address are trie
 failed round turns the card half red, two in a row fully red, and the details row shows "Internet Yes / Failing /
 No". With no adapter up at all the card stays, showing "–", so a lost link reads as red rather than as a missing
 card. The menu item "Check the internet connection" turns the check off. While the computer runs on its battery,
-a slim battery card sits right of the others: the charge on the cards' line and, under it, ten bars that fill from
-the bottom (one per started 10 %), green, yellow at 25 % and below, red at 15 % and below, the number turning yellow
-and red with them; its tooltip gives the system's estimate of the time left. The window widens by the card's width
-when it appears and narrows again when the power is plugged back in, so the other cards keep their size (a widget
-in the right half of its screen, like one in a right corner, keeps its right edge); the menu item "Show the battery
-while on battery power" turns it off. Right of the cards, a slim bar holds the
+a slim battery card sits right of the others: the charge, a number without its % sign, on the cards' line and,
+under it, ten bars that fill from the bottom (one per started 10 %), green, yellow at 25 % and below, red at 15 %
+and below, the number turning yellow and red with them; its tooltip gives the system's estimate of the time left.
+The window widens by the card's width when it appears and narrows again when the power is plugged back in, so the
+other cards keep their size (a widget in the right half of its screen, like one in a right corner, keeps its right
+edge); the menu item "Show the battery while on battery power" turns it off. Right of the cards, a slim bar holds the
 toggles folded away: point at it and it unfolds over the cards' edge, and it folds again when the pointer
 leaves. Drag the widget anywhere: it snaps to the nearest corner while the snap toggle (also "Snap to corner"
 in the menu) is on — its icon shows the widget tucked into that corner — and stays where you drop it while
@@ -104,7 +104,7 @@ The same lines are appended to the log file, so the output is never lost.
 - `--no-sampling`: run the window without the sampler (measures the UI's idle cost).
 - `--no-ui-update`: sample but never touch the UI (measures the sampler's cost inside the app).
 - `--autostart on|off|status`: manage the start-at-login entry without the window.
-- `--selftest`: 75 checks of the pure logic (GPU counter grouping for several adapters, disk instance names,
+- `--selftest`: 76 checks of the pure logic (GPU counter grouping for several adapters, disk instance names,
   number formats, reflow and the best-fit scale, sparkline ring, settings round trip, the internet check's
   failure count, the top-apps grouping, the memory layers' hit test and scale, the graphs' hover readout, the
   battery's power status and its card's bars and colors, the Linux fixture tree); exit

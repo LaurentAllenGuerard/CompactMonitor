@@ -48,6 +48,8 @@ internal static class SelfTest
         Check("battery column: green above 25 %, yellow at 25 % and below, red at 15 % and below",
             BatteryColumn.BarBrush(26) == Palette.Battery && BatteryColumn.BarBrush(25) == Palette.Warn && BatteryColumn.BarBrush(16) == Palette.Warn
             && BatteryColumn.BarBrush(15) == Palette.Crit && BatteryColumn.BarBrush(1) == Palette.Crit);
+        Check("battery column: the number goes without its % sign",
+            BatteryColumn.Number(64) == "64" && BatteryColumn.Number(100) == "100" && BatteryColumn.Number(null) == "–");
         Check("battery column: tooltip",
             BatteryColumn.Describe(new BatterySample(true, 37, TimeSpan.FromMinutes(95), true)) == "On battery: 37%, about 1 h 35 min left. Battery saver is on."
             && BatteryColumn.Describe(new BatterySample(true, 80)) == "On battery: 80%.");

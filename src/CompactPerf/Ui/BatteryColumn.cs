@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Avalonia;
 using Avalonia.Controls;
@@ -13,8 +14,9 @@ namespace CompactPerf.Ui;
 /// battery: the charge on the cards' text line and, in the graph area under it, ten bars that fill from the bottom,
 /// one per started 10 %. The bars are green above 25 %, yellow from 25 % down and red from 15 % down, and the number
 /// takes their color from 25 % down (above, the cards' ink). Without the graph area the bars are a thin row under
-/// the number. The card reserves the width of "100%", so a digit less never moves it; its tooltip adds the system's
-/// estimate of the time left.
+/// the number. To keep the card slim the number goes without its % sign (the tooltip has it) and the bars come
+/// close to the card's sides; the card reserves the width of "100", so a digit less never moves it. The tooltip adds
+/// the system's estimate of the time left.
 /// </summary>
 public sealed class BatteryColumn : Control
 {
@@ -57,12 +59,15 @@ public sealed class BatteryColumn : Control
         if (_set && battery.Percent == _percent) return;
         _set = true;
         _percent = battery.Percent;
-        _text = Fmt.Pct(_percent);
+        _text = Number(_percent);
         _lit = BarBrush(_percent);
         _ink = _percent <= WarnAt ? _lit : Palette.Ink1;
         _textLayout = null;
         InvalidateVisual();
     }
+
+    /// <summary>The number drawn: the charge without its % sign, "–" when unknown.</summary>
+    internal static string Number(int? percent) => percent is { } p ? p.ToString(CultureInfo.InvariantCulture) : "–";
 
     /// <summary>The bars lit for a charge: one per started 10 % (5 % lights one, 100 % all ten), none when unknown.</summary>
     internal static int LitBars(int? percent) => percent is { } p ? Math.Clamp((p + 9) / 10, 0, Bars) : 0;
@@ -85,15 +90,18 @@ public sealed class BatteryColumn : Control
         return sb.ToString();
     }
 
+    /// <summary>The card's padding left and right of the number and the bars: half the cards' vertical padding.</summary>
+    static double Side(TileMetrics m) => Math.Max(1, Math.Round(3 * m.Scale));
+
     /// <summary>
-    /// The card at these metrics: as wide as the widest number with the cards' margin and, all round, their vertical
+    /// The card at these metrics: as wide as the widest number, "100", with the cards' margin and its own slim side
     /// padding; as tall as a card with the graph area (the window stretches it over every row of cards).
     /// </summary>
     public Size SizeFor(TileMetrics m)
     {
         if (!_widths.TryGetValue(m, out double w))
         {
-            w = 2 * m.CardMargin + 2 * m.PadV + Math.Ceiling(new TextLayout("100%", Palette.Bold, m.ValueSize, Palette.Ink1).Width);
+            w = 2 * m.CardMargin + 2 * Side(m) + Math.Ceiling(new TextLayout("100", Palette.Bold, m.ValueSize, Palette.Ink1).Width);
             if (_widths.Count >= 32) _widths.Clear(); // a drag-resize passes through many scales
             _widths[m] = w;
         }
@@ -105,7 +113,7 @@ public sealed class BatteryColumn : Control
     public override void Render(DrawingContext context)
     {
         var m = _m;
-        double margin = m.CardMargin, pad = m.PadV;
+        double margin = m.CardMargin, pad = Side(m);
         var card = new Rect(margin, margin, Math.Max(0, Bounds.Width - 2 * margin), Math.Max(0, Bounds.Height - 2 * margin));
         context.DrawRectangle(Palette.Card, null, card, m.Radius, m.Radius);
 
