@@ -11,10 +11,12 @@ See [PLAN.md](PLAN.md) for the design and phases, and
 CompactPerf is free and open source (MIT). If it has earned a place on your screen, you can support its
 development and the next projects (games and other apps are on the way):
 
-[![Ko-fi](https://img.shields.io/badge/Ko--fi-tip-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/KOFI_NAME)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-tip-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/visioneeg)
+<!-- Patreon, once the page exists (its name also goes in Links.cs and .github/FUNDING.yml):
 [![Patreon](https://img.shields.io/badge/Patreon-become_a_patron-f96854?logo=patreon&logoColor=white)](https://www.patreon.com/PATREON_NAME)
+-->
 
-The same links sit in the widget's menu under "About CompactPerf" and under the Sponsor button on this page
+The same link sits in the widget's menu under "About CompactPerf" and under the Sponsor button on this page
 (`.github/FUNDING.yml`).
 
 ## Run

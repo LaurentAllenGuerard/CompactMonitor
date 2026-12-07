@@ -2,6 +2,7 @@
 #   CompactPerf-<version>-win-x64.zip         the app folder, to unzip anywhere and run
 #   CompactPerf-<version>-win-x64-setup.exe   a per-user installer (no admin rights), itself and its uninstaller signed
 #   SHA256SUMS.txt
+# and lays them out in publish\web for the fxms.net download page (scripts\web.ps1).
 #   .\scripts\release.ps1            # signed: needs the one-time setup described in scripts\sign.ps1
 #   .\scripts\release.ps1 -NoSign    # unsigned, to try the packaging
 # The version comes from src\CompactPerf\CompactPerf.csproj. Needs Inno Setup 6 (winget install -e --id JRSoftware.InnoSetup).
@@ -48,3 +49,6 @@ foreach ($f in (Join-Path $app "CompactPerf.exe"), $setup) {
     "{0,-40} {1} {2}" -f (Split-Path $f -Leaf), $s.Status, $by
 }
 "release in $dir"
+
+# the folder fxms.net/compactperf/ is deployed from (scripts\web.ps1)
+& (Join-Path $PSScriptRoot "web.ps1") -Version $version
