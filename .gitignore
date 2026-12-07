@@ -10,5 +10,8 @@ obj/
 # local tool state
 .claude/launch.json
 
-# publish output (scripts/publish.ps1)
+# publish output (scripts/publish.ps1, scripts/release.ps1)
 publish/
+
+# the Artifact Signing account details (scripts/sign.ps1; signing.sample.json is the template)
+scripts/signing.json

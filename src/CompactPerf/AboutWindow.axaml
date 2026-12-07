@@ -27,12 +27,12 @@
     <TextBlock Margin="0,14,0,0" TextWrapping="Wrap" Foreground="#c3c2b7"
                Text="A tiny always-on-top widget that shows what Task Manager's Performance tab shows: CPU, memory, disk, network and GPU, in a strip for the corner of a monitor." />
 
-    <TextBlock Margin="0,12,0,0" TextWrapping="Wrap" Foreground="#c3c2b7"
+    <TextBlock x:Name="SupportText" Margin="0,12,0,0" TextWrapping="Wrap" Foreground="#c3c2b7"
                Text="Free and open source. If it has earned a place on your screen, you can support its development and the next projects:" />
 
     <StackPanel Margin="0,6,0,0">
-      <HyperlinkButton Content="Tip on Ko-fi" NavigateUri="{x:Static local:Links.KoFi}" Padding="0,4" />
-      <HyperlinkButton Content="Become a patron on Patreon" NavigateUri="{x:Static local:Links.Patreon}" Padding="0,4" />
+      <HyperlinkButton x:Name="KoFiLink" Content="Tip on Ko-fi" NavigateUri="{x:Static local:Links.KoFi}" Padding="0,4" />
+      <HyperlinkButton x:Name="PatreonLink" Content="Become a patron on Patreon" NavigateUri="{x:Static local:Links.Patreon}" Padding="0,4" />
       <HyperlinkButton Content="Source code on GitHub" NavigateUri="{x:Static local:Links.Repo}" Padding="0,4" />
     </StackPanel>
 

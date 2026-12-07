@@ -126,6 +126,17 @@ produces `publish\win-x64\CompactPerf.exe`, a framework-dependent single-file Re
 machine needs the .NET 10 desktop runtime). `-Rid linux-x64 -SelfContained` produces a Linux build that needs
 no runtime on the target (about 110 MB); `-Rid osx-arm64` once the macOS provider exists.
 
+```bash
+powershell -ExecutionPolicy Bypass -File scripts/release.ps1
+```
+
+builds the Windows x64 release in `publish\release\<version>` (the version comes from `CompactPerf.csproj`): the
+self-contained app, signed, as `CompactPerf-<version>-win-x64.zip` and as a per-user installer,
+`CompactPerf-<version>-win-x64-setup.exe` (Inno Setup 6; no admin rights, a Start menu entry, start at sign-in
+on by default; it asks you to exit a running widget first), plus `SHA256SUMS.txt`. Signing goes through Azure
+Artifact Signing: `scripts/sign.ps1` lists the one-time setup (the signing client, the Azure CLI, `az login` and
+`scripts\signing.json`, copied from `signing.sample.json`). `-NoSign` builds the same files unsigned.
+
 ## Linux
 
 The Linux provider reads `/proc`, `/sys`, `iw` and NVML (PLAN.md §3.7). It was developed on Windows against a

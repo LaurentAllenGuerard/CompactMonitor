@@ -13,6 +13,11 @@ public partial class AboutWindow : Window
         InitializeComponent();
         var version = typeof(AboutWindow).Assembly.GetName().Version;
         VersionText.Text = version is null ? "" : $"Version {version.ToString(3)}";
+        // a support link still on its placeholder account name would lead to a missing page: leave it out
+        bool kofi = Links.IsSet(Links.KoFi), patreon = Links.IsSet(Links.Patreon);
+        KoFiLink.IsVisible = kofi;
+        PatreonLink.IsVisible = patreon;
+        if (!kofi && !patreon) SupportText.Text = "Free and open source.";
         KeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
     }
 

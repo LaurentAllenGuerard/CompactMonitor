@@ -9,9 +9,10 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>CompactPerf</AssemblyName>
     <RootNamespace>CompactPerf</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>1.0.0</Version>
     <Authors>Laurent Allen Guerard</Authors>
-    <Company>Laurent Allen Guerard</Company>
+    <!-- the release is signed as Vision EEG (Azure Artifact Signing): both names, so the two read as one publisher -->
+    <Company>Laurent Allen Guerard (Vision EEG)</Company>
     <Product>CompactPerf</Product>
     <Copyright>Copyright © 2026 Laurent Allen Guerard. MIT License.</Copyright>
     <Description>A compact always-on-top performance widget: CPU, memory, disk, network and GPU.</Description>

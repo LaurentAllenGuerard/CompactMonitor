@@ -2,14 +2,16 @@
 #   .\scripts\publish.ps1                              # win-x64, framework-dependent single file (needs the .NET 10 desktop runtime)
 #   .\scripts\publish.ps1 -Rid linux-x64 -SelfContained  # Linux build that needs no runtime on the target
 #   .\scripts\publish.ps1 -Rid osx-arm64 -SelfContained
+#   .\scripts\publish.ps1 -OutDir <folder>                 # somewhere else (scripts\release.ps1 does this)
 param(
     [string]$Rid = "win-x64",
     [string]$Configuration = "Release",
-    [switch]$SelfContained
+    [switch]$SelfContained,
+    [string]$OutDir
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
-$out = Join-Path $root "publish\$Rid"
+$out = if ($OutDir) { $OutDir } else { Join-Path $root "publish\$Rid" }
 $sc = if ($SelfContained) { "true" } else { "false" }
 $single = if ($SelfContained) { "false" } else { "true" }   # a self-contained single file self-extracts; keep it plain
 dotnet publish (Join-Path $root "src\CompactPerf") -c $Configuration -r $Rid --self-contained $sc `
