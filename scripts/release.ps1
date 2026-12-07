@@ -28,9 +28,18 @@ Get-ChildItem $app -Recurse -Filter *.pdb | Remove-Item   # symbols stay out of 
 
 if (-not $NoSign) { & $sign $app }
 
-Add-Type -AssemblyName System.IO.Compression.FileSystem
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $zip = Join-Path $dir "$name.zip"
-[IO.Compression.ZipFile]::CreateFromDirectory($app, $zip, [IO.Compression.CompressionLevel]::Optimal, $true)
+# Entry names with forward slashes, as the zip format wants. Windows PowerShell's CreateFromDirectory writes
+# backslashes, which unzip on Linux and macOS warns about.
+$archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
+try {
+    foreach ($f in Get-ChildItem $app -Recurse -File) {
+        $entry = "$name/" + $f.FullName.Substring($app.Length + 1).Replace('\', '/')
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $f.FullName, $entry,
+            [IO.Compression.CompressionLevel]::Optimal)
+    }
+} finally { $archive.Dispose() }
 
 $isccArgs = @("/Q", "/DAppVersion=$version", "/DAppDir=$app", "/DOutputDir=$dir", "/DOutputBaseFilename=$name-setup")
 if (-not $NoSign) { $isccArgs += "/DSign", "/Ssigntool=$innoSign" }
