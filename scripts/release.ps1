@@ -39,7 +39,8 @@ if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE
 $setup = Join-Path $dir "$name-setup.exe"
 
 $sums = foreach ($f in $zip, $setup) { "{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), (Split-Path $f -Leaf) }
-Set-Content (Join-Path $dir "SHA256SUMS.txt") $sums -Encoding Ascii
+# LF line endings: `sha256sum -c` (Linux, macOS, Git Bash) reads a CR as part of the file name and fails
+[IO.File]::WriteAllText((Join-Path $dir "SHA256SUMS.txt"), (($sums -join "`n") + "`n"), [Text.Encoding]::ASCII)
 
 ""
 foreach ($f in $zip, $setup) { "{0,-40} {1,8:N1} MB" -f (Split-Path $f -Leaf), ((Get-Item $f).Length / 1MB) }
