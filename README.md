@@ -3,6 +3,12 @@
 A tiny always-on-top widget that shows what the Windows 11 Task Manager **Performance** tab shows
 (CPU, memory, disk, network, GPU) in a strip for the corner of a monitor. C# / .NET 10 / Avalonia 11.
 
+**Download for Windows 11 (64-bit), version 1.0.0:**
+[Installer (37.5 MB)](https://fxms.net/compactperf/CompactPerf-1.0.0-win-x64-setup.exe) ·
+[Portable zip (49.3 MB)](https://fxms.net/compactperf/CompactPerf-1.0.0-win-x64.zip) ·
+[SHA-256 checksums](https://fxms.net/compactperf/SHA256SUMS.txt) ·
+[fxms.net/tools](https://fxms.net/tools/)
+
 See [PLAN.md](PLAN.md) for the design and phases, and
 [mockup/compact-perf-mockup.html](mockup/compact-perf-mockup.html) for the target look.
 
